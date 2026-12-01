@@ -238,6 +238,13 @@ export function insideFacts(items, people = []) {
 //   "Poinsettia ROL"                   the application type written after the street
 //   "Due diligence", "Survey (Elderton)"   a kind of job where the street should be
 const TYPE_TAG = /\s+(MCU|ROL|RAL|OPW|OW|RAA|PDA|MC|DA)$/
+// A note in brackets after the street says what the job is: "Kerry (Outdoor sales)", "Samuels (OPW)",
+// "Glenrowan (Minor change)". A house or lot number in brackets stays with the street: "Fleming (No.47)".
+const PART_OF_ADDRESS = /^(no\.?\s*\d+[a-z]?|lots?\s*\d+.*|units?\s*\d+.*|\d+[a-z]?(\s*[-&]\s*\d+[a-z]?)?)$/i
+// The short tags planners write for an application type
+const TAG_TYPES = { mcu: 'MCU', rol: 'ROL', ral: 'ROL', sub: 'ROL', opw: 'OW', ow: 'OW', raa: 'RAA', pda: 'PDA', mc: 'MC', min: 'MC', minor: 'MC', ps: 'PS' }
+const tagType = (text) => TAG_TYPES[plain(text)] || null
+const TAG_USES = { secondary: 'Secondary dwelling', sub: 'Subdivision', dual: 'Dual occupancy' }
 const NOT_A_PLACE = /^(due diligence|town planning advice|planning advice|advice|survey|feasibility|general|misc|miscellaneous|prelodgement|pre-lodgement)$/i
 function peelDescription(address) {
   let text = squash(String(address || '').replace(/\s*\((new folder|copy|\d+)\)\s*/gi, ' '))
@@ -250,8 +257,11 @@ function peelDescription(address) {
     extra.unshift(parts.pop())
   }
   text = parts.join(', ')
+  const bracket = text.match(/^(.*\S)\s*\(([^()]+)\)$/)
+  if (bracket && !PART_OF_ADDRESS.test(bracket[2].trim()) && !NOT_A_PLACE.test(bracket[1].trim())) { extra.push(bracket[2].trim()); text = bracket[1].trim() }
   const tag = text.match(TYPE_TAG)
   if (tag && text.length > tag[0].length) { extra.push(tag[1]); text = text.slice(0, tag.index) }
+  else if (tagType(text)) { extra.push(text); text = '' } // nothing but the application type where the street should be
   // "Survey (Elderton)": the street is in the brackets
   const inBrackets = text.match(/^([^()]+?)\s*\(([^()]+)\)$/)
   if (inBrackets && NOT_A_PLACE.test(inBrackets[1])) { extra.push(inBrackets[1]); text = inBrackets[2] }
@@ -274,9 +284,14 @@ export function enrichDraft(draft, { inside = null, people = [] } = {}) {
 
   fill('lot_reference', readLot(words))
   fill('council', councilFromAddress(out.address) || councilInText(words))
-  fill('app_type', guessAppType(words))
+  const notes = peeled.description.split(/\s*,\s*/).filter(Boolean)
+  fill('app_type', notes.map(tagType).find(Boolean) || guessAppType(words))
   fill('assessment_level', guessAssessment(words))
-  fill('proposed_use', guessUse(peeled.description) || guessUse(words) || (NOT_A_PLACE.test(peeled.description) ? peeled.description.charAt(0).toUpperCase() + peeled.description.slice(1).toLowerCase() : null))
+  // What is being proposed: a use QPlan knows, or failing that the firm's own note, as long as
+  // the note is not just the application type over again ("Minor change", "OPW")
+  const ownWords = notes.filter(n => !tagType(n) && !guessAppType(n) && !TYPE_TAG.test(` ${n}`) && n !== 'DA')
+  fill('proposed_use', notes.map(n => TAG_USES[plain(n)]).find(Boolean) || guessUse(peeled.description) || guessUse(words)
+    || (ownWords.length ? ownWords.map(n => n.charAt(0).toUpperCase() + n.slice(1)).join(', ') : null))
 
   const facts = inside ? insideFacts(inside, people) : null
   if (facts) {

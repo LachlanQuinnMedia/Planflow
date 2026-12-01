@@ -36,6 +36,13 @@ const year = new Date().getFullYear(), yy = String(year).slice(2)
   assert.deepEqual(p('Charter Hall'), ['', 'Charter Hall', ''])
   assert.deepEqual(p('45 Ocean Parade, Southport 4215'), ['', '', '45 Ocean Parade, Southport 4215'], 'a postcode is not a job number')
   assert.deepEqual(p('2023-041 Smith - 12 Example St, Southport'), ['2023-041', 'Smith', '12 Example St, Southport'])
+  // HPC's own shorthand: a note in brackets after the street says what the job is
+  const e = (n) => { const d = enrichDraft({ ...parseFolderName(n), from: n }); return [d.address, d.app_type || null, d.proposed_use || null] }
+  assert.deepEqual(e('Hastings Deering - Industroplex (road crossing) 25509'), ['Industroplex', null, 'Road crossing'])
+  assert.deepEqual(e('Hamilton_Samuels (OPW) 23498'), ['Samuels', 'OW', null]); assert.deepEqual(e('Brydon_Vantage (MIN) 23521'), ['Vantage', 'MC', null])
+  assert.deepEqual(e('Symcorp_Yunga 24318 (Minor change)'), ['Yunga', 'MC', null]); assert.deepEqual(e('Andres Bone_Karragata (sub) 21406'), ['Karragata', 'ROL', 'Subdivision'])
+  assert.deepEqual(e('Debret_Fleming 23096 (No.47)'), ['Fleming (No.47)', null, null], 'a house number in brackets stays with the street')
+  assert.deepEqual(e('Nurse_Advice 25395'), ['', null, 'Advice']); assert.deepEqual(e('Goris_Poinsettia ROL 25415'), ['Poinsettia', 'ROL', null])
   // councils: only names QPlan knows, and never from a street that shares a suburb's name
   for (const c of GUESS_COUNCILS) assert.ok(COUNCILS.includes(c), 'a council the guesses use is on QPlan\'s list: ' + c)
   assert.equal(councilFromAddress('12 Bay Street, Southport QLD 4215'), 'City of Gold Coast')
