@@ -61,7 +61,9 @@ function reveal(el, inMenu) {
     scroller.scrollTop += r.height <= view.height ? (r.top < view.top ? r.top - view.top : r.bottom - view.bottom) : r.top - view.top
     return true
   }
-  if (r.top >= view.top && r.top <= view.top + view.height * 0.45) return false
+  // On a short screen (a phone in its browser) bring it right to the top, so the card fits underneath it
+  const near = window.innerHeight < 760 ? 72 : view.height * 0.45
+  if (r.top >= view.top && r.top <= view.top + near) return false
   scroller.scrollTop = Math.max(0, scroller.scrollTop + (r.top - view.top) - 16)
   return true
 }
@@ -73,6 +75,7 @@ const reducedMotion = () => typeof window.matchMedia === 'function' && window.ma
 const GAP = 18     // space between the card and the thing it points at
 const EDGE = 12    // space kept from the edge of the window
 const PAD = 6      // breathing room around the highlighted thing
+const SHOW = 40    // the least of a thing worth highlighting, when only part of it fits beside the card
 
 // Where the card goes, and how big the highlight is. The highlight is trimmed if that is what it
 // takes for the card (and its arrow) to sit beside it on screen.
@@ -92,9 +95,15 @@ function layOut(raw, step, card, vw, vh, minLeft) {
   }
   let side = [step.prefer, 'bottom', 'right', 'top', 'left'].filter(Boolean).find(s => room[s]) || null
   if (!side) {
-    // A tall thing: show the top part of it and put the card underneath
-    const fit = vh - EDGE - card.h - GAP - t.top
-    if (fit >= 64) { t = { ...t, bottom: t.top + fit }; side = 'bottom' }
+    // No room beside the whole thing (a tall thing, or a small screen). Show part of it instead:
+    // its top with the card underneath if enough of it shows, otherwise its bottom with the card above.
+    // The card must never sit on top of the thing it is explaining.
+    const full = t.bottom - t.top
+    const enough = Math.min(SHOW, full * 0.75)
+    const under = Math.min(full, vh - EDGE - card.h - GAP - t.top)
+    const over = Math.min(full, t.bottom - EDGE - card.h - GAP)
+    if (under >= enough) { t = { ...t, bottom: t.top + under }; side = 'bottom' }
+    else if (over >= enough) { t = { ...t, top: t.bottom - over }; side = 'top' }
   }
   const cx = (t.left + t.right) / 2, cy = (t.top + t.bottom) / 2
   let left, top, arrow = 0
@@ -350,14 +359,15 @@ export default function Tour({ currentUser, isDirector, activePage, hasJobs, onN
             <div className="space-y-1.5">
               {step.body.map((line, i) => <p key={i} className="text-[13px] leading-relaxed text-gray-600">{line}</p>)}
             </div>
-            {!isLast && index > 0 && (
+            {/* On a phone there is nothing to click but Next, and the button says so itself */}
+            {!isLast && index > 0 && !isPhone && (
               <div className="mt-2.5 flex items-center gap-2 text-xs font-medium text-emerald-700 bg-emerald-50 rounded-lg px-2.5 py-1.5">
                 <span className="qp-tour-dot w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0" />
                 {click && current?.hot
                   ? (click.kind === 'tab'
                     ? <span>Now click the <span className="font-semibold">{click.label}</span> tab, or press Next.</span>
                     : <span>Now click <span className="font-semibold">{click.label}</span> {click.where}, or press Next.</span>)
-                  : <span>{isPhone ? 'Tap' : 'Click'} Next to carry on.</span>}
+                  : <span>Click Next to carry on.</span>}
               </div>
             )}
             <div className="mt-3 flex items-center gap-2">

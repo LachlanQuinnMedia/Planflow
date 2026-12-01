@@ -20,7 +20,10 @@ const JOB_STEPS = ['job-header', 'job-overview', 'job-hpc-stages', 'job-da-stage
 const TAB_FOR = { 'job-header': 'Overview', 'job-overview': 'Overview', 'job-hpc-stages': 'HPC Stages', 'job-da-stages': 'DA Stages', 'job-documents': 'Documents', 'job-time-budget': 'Time & Budget', 'job-ir-notes': 'IR & Notes', 'job-history': 'History' }
 const DIRECTOR = ['welcome', 'dashboard', 'jobs', ...JOB_STEPS, 'newjob', 'docs', 'time', 'timer', 'calendar', 'bookings', 'workload', 'xero', 'templates', 'planners', 'firm', 'microsoft', 'finish']
 const STAFF = ['welcome', 'dashboard', 'jobs', ...JOB_STEPS, 'newjob', 'docs', 'time', 'timer', 'calendar', 'xero', 'templates', 'planners', 'outlook', 'finish']
-const PAGE_FOR = { dashboard: 'Dashboard', jobs: 'All Jobs', newjob: 'New Job', docs: 'Documents', time: 'Time & Budget', timer: 'Time & Budget', calendar: 'Calendar', bookings: 'Bookings', workload: 'Team Workloads', xero: 'Xero', templates: 'Templates', planners: 'Planners', firm: 'Firm settings', microsoft: 'Microsoft 365' }
+// A phone or tablet gets one more card: where the menu is
+const onPhone = (list) => list.flatMap(id => id === 'dashboard' ? ['dashboard', 'menu'] : [id])
+const DIRECTOR_PHONE = onPhone(DIRECTOR), STAFF_PHONE = onPhone(STAFF)
+const PAGE_FOR = { menu: 'Dashboard', dashboard: 'Dashboard', jobs: 'All Jobs', newjob: 'New Job', docs: 'Documents', time: 'Time & Budget', timer: 'Time & Budget', calendar: 'Calendar', bookings: 'Bookings', workload: 'Team Workloads', xero: 'Xero', templates: 'Templates', planners: 'Planners', firm: 'Firm settings', microsoft: 'Microsoft 365' }
 
 // Walks every card with Next, checking each one as it goes
 async function walk(page, expected, label, { phone = false } = {}) {
@@ -139,7 +142,7 @@ async function walk(page, expected, label, { phone = false } = {}) {
 }
 
 // ---------- 3. A firm with no jobs yet gets the WHOLE tour, on a built-in example job that is never saved
-for (const [who, list, vp] of [['director', DIRECTOR, { width: 1366, height: 650 }], ['staff', STAFF, { width: 1366, height: 700 }], ['director on a phone', DIRECTOR, { width: 390, height: 844 }]]) {
+for (const [who, list, vp] of [['director', DIRECTOR, { width: 1366, height: 650 }], ['staff', STAFF, { width: 1366, height: 700 }], ['director on a phone', DIRECTOR_PHONE, { width: 390, height: 844 }]]) {
   const keep = db.jobs; db.jobs = []
   if (who === 'staff') { ME.role = 'employee'; ME.id = 'u-todd'; ME.username = 'Todd Grubb' }
   const { browser, page, errors } = await open('/', { tour: true, viewport: vp })
@@ -209,11 +212,13 @@ for (const [who, list, vp] of [['director', DIRECTOR, { width: 1366, height: 650
     assert.ok(!['Team Workloads', 'Bookings', 'Microsoft 365'].includes(t), 'staff never land on a director page: ' + t)
     const g = await geometry(page); assert.ok(g.inView, `staff: ${id} on screen`); if (i > 0) assert.ok(g.spot && g.arrow && !g.covers, `staff: ${id} points at something`)
     if (TAB_FOR[id]) assert.equal(await activeTab(page), TAB_FOR[id])
+    if (id === 'planners') assert.ok(await page.evaluate(() => { const b = document.querySelector('[data-tour=planners-edit-me]').getBoundingClientRect(), s = document.querySelector('[data-testid=tour-spot]').getBoundingClientRect(); return s.left <= b.left && s.right >= b.right && s.top <= b.top && s.bottom >= b.bottom }), 'staff: the Planners card lights up "Edit my profile", which it talks about')
     await page.getByTestId('tour-next').click()
   }
   console.log(`4 staff tour: ${seen.length} cards:`, seen.join(' > '))
   for (const no of ['Workloads', 'Bookings', 'As a director', 'Microsoft 365: set up once']) assert.ok(!all.includes(no), 'staff tour must not mention: ' + no)
   for (const yes of ['Connect my Outlook', 'Edit my profile', 'staff tour']) assert.ok(all.includes(yes), 'staff tour mentions: ' + yes)
+  for (const no of [/\btap\b/i, /magnifying glass/, /This button opens the menu/]) assert.ok(!no.test(all), 'a computer tour must not say: ' + no)
   await page.waitForTimeout(300)
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('qplan_tour_'))), ['qplan_tour_staff_u-todd'])
   // the same person made a director later gets the director tour, once
@@ -229,23 +234,52 @@ for (const [who, list, vp] of [['director', DIRECTOR, { width: 1366, height: 650
 // ---------- 5. Phone, with reduced motion
 {
   const { browser, page, errors } = await open('/', { tour: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
-  for (let i = 0; i < DIRECTOR.length; i++) {
+  let phoneWords = ''
+  for (let i = 0; i < DIRECTOR_PHONE.length; i++) {
     await settle(page)
-    const id = await stepId(page); assert.equal(id, DIRECTOR[i])
+    const id = await stepId(page); assert.equal(id, DIRECTOR_PHONE[i])
+    phoneWords += '\n' + await card(page).innerText()
     const g = await geometry(page)
     assert.ok(g.inView, `phone: card ${id} on screen`); assert.equal(g.hot, false)
-    if (i > 0) assert.ok(g.spot && g.arrow, `phone: card ${id} points at something`)
+    if (i > 0) { assert.ok(g.spot && g.arrow, `phone: card ${id} points at something`); assert.equal(g.covers, false, `phone: card ${id} must not cover what it points at`) }
+    if (id === 'menu') assert.ok(await page.evaluate(() => { const b = document.querySelector('[data-tour=menu-button]').getBoundingClientRect(), s = document.querySelector('[data-testid=tour-spot]').getBoundingClientRect(); return s.left <= b.left && s.right >= b.right && s.width < 80 }), 'phone: the menu card points at the menu button')
     const extra = await page.evaluate(() => ({ menuOpen: document.querySelector('[data-tour=timer]').getBoundingClientRect().left >= 0, anim: getComputedStyle(document.querySelector('.qp-tour-card')).animationName, tabVisible: (() => { const t = document.querySelector('[data-tour^=jobtab-][data-active=true]'); if (!t) return null; const r = t.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth })() }))
     assert.equal(extra.menuOpen, id === 'timer', `phone: menu open only for the card about the menu (${id})`)
     assert.equal(extra.anim, 'none')
     if (TAB_FOR[id]) { assert.equal(await activeTab(page), TAB_FOR[id]); assert.equal(extra.tabVisible, true, `phone: the ${TAB_FOR[id]} tab is scrolled into view`) }
-    if (i > 0 && i < DIRECTOR.length - 1) assert.ok((await card(page).innerText()).includes('Tap Next to carry on'))
+    assert.ok(!(await card(page).innerText()).includes('to carry on'), 'phone: no "press Next" reminder, the button says it')
     await page.getByTestId('tour-next').click()
   }
+  // written for a phone: tap, not click, and nothing a phone does not have
+  for (const no of [/\bclick/i, /Ctrl\+K/, /Drop a file/, /"Find a job"/]) assert.ok(!no.test(phoneWords), 'phone tour must not say: ' + no + ' :: ' + (phoneWords.match(new RegExp('.{0,40}' + no.source + '.{0,20}', no.flags)) || [''])[0])
+  for (const yes of ['Tap ', 'magnifying glass', 'one day at a time', 'This button opens the menu']) assert.ok(phoneWords.includes(yes), 'phone tour says: ' + yes)
   await page.waitForTimeout(400)
   assert.equal(await page.getByTestId('tour').count(), 0)
   assert.ok(await page.evaluate(() => document.querySelector('[data-tour=timer]').getBoundingClientRect().right <= 0), 'menu closed again at the end')
-  console.log('5 phone with reduced motion:', DIRECTOR.length, 'cards: ok', errors); assert.deepEqual(errors, [])
+  console.log('5 phone with reduced motion:', DIRECTOR_PHONE.length, 'cards: ok', errors); assert.deepEqual(errors, [])
+  await browser.close()
+}
+
+// ---------- 5b. Small phones (an older iPhone in Safari, a small Android): a card never sits on what it explains
+for (const [who, list, vp] of [['director', DIRECTOR_PHONE, { width: 375, height: 548 }], ['staff', STAFF_PHONE, { width: 360, height: 640 }], ['director', DIRECTOR_PHONE, { width: 390, height: 664 }]]) {
+  if (who === 'staff') { ME.role = 'employee'; ME.id = 'u-todd'; ME.username = 'Todd Grubb' }
+  const { browser, page, errors } = await open('/', { tour: true, viewport: vp })
+  for (let i = 0; i < list.length; i++) {
+    await settle(page)
+    const id = await stepId(page); assert.equal(id, list[i], `small phone (${who}): card ${i + 1}`)
+    const g = await geometry(page)
+    assert.ok(g.inView, `small phone ${vp.width}x${vp.height} (${who}): card ${id} fully on screen`)
+    if (i > 0) {
+      assert.ok(g.spot && g.arrow, `small phone ${vp.width}x${vp.height} (${who}): card ${id} points at something`)
+      assert.equal(g.covers, false, `small phone ${vp.width}x${vp.height} (${who}): card ${id} must not cover what it points at`)
+      const tall = await page.evaluate(() => document.querySelector('[data-testid=tour-spot]').getBoundingClientRect().height)
+      assert.ok(tall >= 30, `small phone ${vp.width}x${vp.height} (${who}): enough of ${id} is lit up to see (${Math.round(tall)}px)`)
+    }
+    await page.getByTestId('tour-next').click()
+  }
+  await page.waitForTimeout(400); assert.equal(await page.getByTestId('tour').count(), 0)
+  console.log(`5b small phone ${vp.width}x${vp.height}, ${who}: ${list.length} cards, none covering what it explains`, errors); assert.deepEqual(errors, [])
+  if (who === 'staff') { ME.role = 'director'; ME.id = 'u-quinn'; ME.username = 'Lachlan Quinn' }
   await browser.close()
 }
 

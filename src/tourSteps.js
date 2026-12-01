@@ -8,6 +8,9 @@
 //   sidebar   true when the thing is in the menu (on a phone the menu slides out for it)
 //   chapter   the small heading above the title
 //
+// Every card is written for the screen it is read on: `isPhone` swaps "click" for "tap" and
+// leaves out anything a phone does not have (keyboard shortcuts, the "Find a job" label).
+//
 // To change the tutorial, edit the cards here. Tour.jsx only does the pointing.
 
 export const MENU_LABELS = {
@@ -36,24 +39,25 @@ const tabCard = (tab, title, body) => ({
 
 // A firm with no jobs yet still gets every card: the tour opens a built-in example job
 // (src/tourDemoJob.js) and says so on the first card.
-function jobCards(hasJobs, stagesTab = 'Service Stages') {
+function jobCards(hasJobs, stagesTab = 'Service Stages', isPhone = false) {
+  const Tap = isPhone ? 'Tap' : 'Click'
   return [
     {
       id: 'job-header', page: 'jobdetail', jobTab: 'overview', chapter: 'Inside a job', targets: ['job-header'],
       title: 'A job, from the top',
       body: hasJobs ? [
-        'This row stays put on every tab. Change the status, edit the job\'s details, or share a read-only summary with the client.',
+        'This part stays the same on every tab. Change the status, edit the job\'s details, or share a read-only summary with the client.',
         '"Generate docs" fills your templates in from this job.',
         'The tabs underneath hold everything else. We will go through them one at a time.',
       ] : [
         'You have no jobs yet, so this is an example job. It is not saved, and it goes away when the tour ends.',
-        'This row stays put on every tab. Change the status, edit the details, share a summary with the client, or generate documents.',
+        'This part stays the same on every tab. Change the status, edit the details, share a summary with the client, or generate documents.',
         'The tabs underneath hold everything else. We will go through them one at a time.',
       ],
     },
     tabCard('overview', 'Overview tab: the essentials', [
       'The client, the site and the application details, as entered when the job was created.',
-      'Key dates are here too. Click "Edit dates" to change one, then save.',
+      `Key dates are here too. ${Tap} "Edit dates" to change one, then save.`,
     ]),
     tabCard('hpc stages', `${stagesTab} tab: your stages and fees`, [
       'Your firm\'s own stages for the job. Open a stage to see its scope of works, and tick items off as they are done.',
@@ -65,7 +69,7 @@ function jobCards(hasJobs, stagesTab = 'Service Stages') {
     ]),
     tabCard('documents', 'Documents tab: this job\'s files', [
       'The job\'s Microsoft 365 folder opens from here, if one is linked.',
-      'Files kept in QPlan sit underneath. Drop a file onto the box to add one.',
+      isPhone ? 'Files kept in QPlan are listed underneath, under "QPlan attachments". Tap the box there to add one.' : 'Files kept in QPlan are listed underneath, under "QPlan attachments". Drop a file there to add one.',
     ]),
     tabCard('time & budget', 'Time & Budget tab: time on this job', [
       'Every time entry on this job, and the total against its budget.',
@@ -73,7 +77,7 @@ function jobCards(hasJobs, stagesTab = 'Service Stages') {
     ]),
     tabCard('ir & notes', 'IR & Notes tab: running notes', [
       'Keep notes for the job here, such as what an information request asked for.',
-      'Click "Save notes" when you are done. Anyone who opens the job sees the same notes.',
+      `${Tap} "Save notes" when you are done. Anyone who opens the job sees the same notes.`,
     ]),
     tabCard('history', 'History tab: who did what', [
       'QPlan keeps this list by itself. Status changes, documents generated, files uploaded, time logged and notes saved all appear here.',
@@ -82,14 +86,16 @@ function jobCards(hasJobs, stagesTab = 'Service Stages') {
   ]
 }
 
-const documentsCard = {
+const documentsCard = (isPhone) => ({
   id: 'docs', page: 'docs', chapter: 'Your tools', targets: ['docs-source', 'docs-upload'],
   title: 'Documents: all your files',
   body: [
-    'Every file across every job. Drop a file here to upload it, or click the box to choose one.',
+    isPhone
+      ? 'Every file across every job. Tap the box to choose a file to upload.'
+      : 'Every file across every job. Drop a file here to upload it, or click the box to choose one.',
     'The second button opens the firm\'s Microsoft 365 folders. Below, you can search by name, job code or who uploaded it.',
   ],
-}
+})
 
 const timeCard = {
   id: 'time', page: 'time', chapter: 'Your tools', targets: ['time-tabs'],
@@ -109,25 +115,38 @@ const timerCard = {
   ],
 }
 
-const templatesCard = {
+const templatesCard = (isPhone, isDirector) => ({
   id: 'templates', page: 'templates', chapter: 'Settings', targets: ['templates-top'],
   title: 'Templates: letters and reports',
   body: [
-    'The firm\'s standard documents, grouped by stage. Tick the ones you want and click Generate.',
+    `The firm's standard documents, grouped by stage. Tick the ones you want and ${isPhone ? 'tap' : 'click'} Generate.`,
     'Pick a job and QPlan fills in the client, the site and your details. "My details" sets how your name and position appear.',
+    ...(isDirector ? ['As a director you can add the firm\'s own templates, and remove ones you do not use.'] : []),
   ],
-}
+})
 
-const finishCard = (which) => ({
+const finishCard = (which, isPhone) => ({
   id: 'finish', page: null, chapter: 'All done', targets: ['help-button'], // stays on whatever page is open
   title: `That is the ${which} tour`,
   body: [
     'This ? button runs it again whenever you want a reminder.',
-    'To find any job from anywhere, use "Find a job" at the top, or press Ctrl+K.',
+    isPhone
+      ? 'To find any job from anywhere, tap the magnifying glass at the top.'
+      : 'To find any job from anywhere, use "Find a job" at the top, or press Ctrl+K (Cmd+K on a Mac).',
     'Light, dark and the seasonal theme are at the bottom of the menu.',
   ],
   nextLabel: 'Finish',
 })
+
+// Phones and tablets only: the menu is tucked behind a button there, so say where it is
+const menuCard = {
+  id: 'menu', page: 'dashboard', chapter: 'Getting started', targets: ['menu-button'],
+  title: 'The menu',
+  body: [
+    'This button opens the menu. Every page is in it.',
+    'The time tracker sits at the bottom of the menu. A red light shows on this button while it is recording.',
+  ],
+}
 
 // ------------------------------------------------------------------
 // The director tutorial
@@ -152,9 +171,9 @@ export function directorTour({ firstName, isPhone, hasJobs, stagesTab }) {
       body: [
         'These cards count the firm\'s active jobs, the planners on them, and the dates due this week and in the next 30 days.',
         'Underneath you can search every job, and see firm-wide deadlines and all active jobs by planner.',
-        ...(isPhone ? ['On a phone, the button at the top left opens the menu.'] : []),
       ],
     },
+    ...(isPhone ? [menuCard] : []),
     {
       id: 'jobs', page: 'jobs', chapter: 'Jobs', targets: ['jobs-search', 'jobs-list'], maxHeight: 300,
       title: 'Jobs: every job in the firm',
@@ -163,23 +182,27 @@ export function directorTour({ firstName, isPhone, hasJobs, stagesTab }) {
         'Overdue jobs are marked in red, and jobs due soon in amber.',
       ],
     },
-    ...jobCards(hasJobs, stagesTab),
+    ...jobCards(hasJobs, stagesTab, isPhone),
     {
       id: 'newjob', page: 'newjob', chapter: 'Jobs', targets: ['newjob-form'], maxHeight: 320,
       title: 'New Job: set a job up once',
       body: [
-        'Enter the client and site details here. QPlan reuses them everywhere, so nobody types them twice.',
+        'Enter the client and site details once. QPlan reuses them everywhere. For a past client, type their name at the top and their details fill in.',
         'Further down you assign planners and a budget, and tick the documents you want generated straight away.',
         'QPlan can create the job folder in Microsoft 365. As a director, you choose once where those folders go.',
       ],
     },
-    documentsCard,
+    documentsCard(isPhone),
     timeCard,
     timerCard,
     {
       id: 'calendar', page: 'calendar', chapter: 'Your tools', targets: ['calendar-tools', 'calendar-grid'], maxHeight: 300,
-      title: 'Calendar: the week',
-      body: [
+      title: isPhone ? 'Calendar: day by day' : 'Calendar: the week',
+      body: isPhone ? [
+        'A phone shows one day at a time. Tap a date to change day, or Week to see the whole week.',
+        'Tap an empty slot to add a meeting. Tap a meeting to see its time, address, attendees and purpose.',
+        'The name box shows any planner\'s calendar. "Connect calendar" brings in your own Outlook meetings.',
+      ] : [
         'Click an empty slot to add a meeting. Click a meeting to see its time, address, attendees and purpose.',
         'The name box at the top shows any planner\'s week. "Connect calendar" brings in your own Outlook meetings.',
       ],
@@ -197,7 +220,7 @@ export function directorTour({ firstName, isPhone, hasJobs, stagesTab }) {
       title: 'Workloads: who has room',
       body: [
         'How busy each planner is this week, so you can share jobs out evenly.',
-        'Jobs are weighted by complexity, from C1 simple to C4 high. Click a planner to see what they are carrying.',
+        `Jobs are weighted by complexity, from C1 simple to C4 high. ${isPhone ? 'Tap' : 'Click'} a planner to see what they are carrying.`,
       ],
     },
     {
@@ -208,7 +231,7 @@ export function directorTour({ firstName, isPhone, hasJobs, stagesTab }) {
         'An invoice can be built from the time logged on a job and sent to Xero.',
       ],
     },
-    templatesCard,
+    templatesCard(isPhone, true),
     {
       id: 'planners', page: 'planners', chapter: 'Settings', targets: ['planners-list'], maxHeight: 280,
       title: 'Planners: your team',
@@ -221,7 +244,8 @@ export function directorTour({ firstName, isPhone, hasJobs, stagesTab }) {
       id: 'firm', page: 'firm', chapter: 'Settings', targets: ['firm-main'], maxHeight: 300,
       title: 'Firm settings: make QPlan yours',
       body: [
-        'Your own service stages, with the usual fee and scope of works for each. Every new job starts from them.',
+        'Staff join QPlan with your company code, shown at the top. You approve each new account.',
+        'Below are your own service stages, with the usual fee and scope of works for each. Every new job starts from them.',
         '"Bring in old jobs" imports your back catalogue from your job folders or a file, with a preview first.',
       ],
     },
@@ -233,7 +257,7 @@ export function directorTour({ firstName, isPhone, hasJobs, stagesTab }) {
         'Only directors see this page. Staff connect their own Outlook from the Calendar.',
       ],
     },
-    finishCard('director'),
+    finishCard('director', isPhone),
   ]
 }
 
@@ -260,9 +284,9 @@ export function staffTour({ firstName, isPhone, hasJobs, stagesTab }) {
       body: [
         'These cards show your active jobs, the hours you have logged this week and what is due soon.',
         'Underneath are your jobs and your upcoming deadlines.',
-        ...(isPhone ? ['On a phone, the button at the top left opens the menu.'] : []),
       ],
     },
+    ...(isPhone ? [menuCard] : []),
     {
       id: 'jobs', page: 'jobs', chapter: 'Jobs', targets: ['jobs-search', 'jobs-list'], maxHeight: 300,
       title: 'Jobs: find any job',
@@ -271,24 +295,28 @@ export function staffTour({ firstName, isPhone, hasJobs, stagesTab }) {
         'Overdue jobs are marked in red, and jobs due soon in amber.',
       ],
     },
-    ...jobCards(hasJobs, stagesTab),
+    ...jobCards(hasJobs, stagesTab, isPhone),
     {
       id: 'newjob', page: 'newjob', chapter: 'Jobs', targets: ['newjob-form'], maxHeight: 320,
       title: 'New Job: set a job up once',
       body: [
-        'Enter the client and site details here. QPlan reuses them everywhere, so you never type them twice.',
+        'Enter the client and site details once. QPlan reuses them everywhere. For a past client, type their name at the top and their details fill in.',
         'Further down you can tick the documents you want. QPlan fills them in and saves them with the job, and creates the job folder if the firm has set that up.',
       ],
     },
-    documentsCard,
+    documentsCard(isPhone),
     timeCard,
     timerCard,
     {
       id: 'calendar', page: 'calendar', chapter: 'Your tools', targets: ['calendar-tools', 'calendar-grid'], maxHeight: 300,
-      title: 'Calendar: your week',
-      body: [
+      title: isPhone ? 'Calendar: day by day' : 'Calendar: your week',
+      body: isPhone ? [
+        'A phone shows one day at a time. Tap a date to change day, or Week to see the whole week.',
+        'Tap an empty slot to add a meeting. Tap a meeting to see its time, address, attendees and purpose.',
+        'Once your Outlook is connected, your Outlook meetings show here too.',
+      ] : [
         'Click an empty slot to add a meeting. Click a meeting to see its time, address, attendees and purpose.',
-        '"Connect calendar" brings in your Outlook meetings, and puts QPlan meetings into your Outlook.',
+        'Once your Outlook is connected, your Outlook meetings show here too.',
       ],
     },
     {
@@ -299,9 +327,9 @@ export function staffTour({ firstName, isPhone, hasJobs, stagesTab }) {
         'An invoice can be built from the time logged on a job. Check with a director before sending one.',
       ],
     },
-    templatesCard,
+    templatesCard(isPhone, false),
     {
-      id: 'planners', page: 'planners', chapter: 'Settings', targets: ['planners-list'], maxHeight: 280,
+      id: 'planners', page: 'planners', chapter: 'Settings', targets: ['planners-edit-me', 'planners-list'], maxHeight: 300,
       title: 'Planners: the team, and your profile',
       body: [
         'Everyone at the firm, with their position and contact details.',
@@ -313,9 +341,9 @@ export function staffTour({ firstName, isPhone, hasJobs, stagesTab }) {
       title: 'Connect my Outlook',
       body: [
         'This signs you in with Microsoft once. After that your Outlook meetings show in the Calendar, and meetings you make in QPlan go into your Outlook.',
-        'QPlan reads your calendar only. It does not read your email.',
+        'QPlan only uses your calendar. It does not read your email.',
       ],
     },
-    finishCard('staff'),
+    finishCard('staff', isPhone),
   ]
 }

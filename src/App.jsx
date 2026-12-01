@@ -1161,6 +1161,7 @@ export default function App() {
         <div className="qp-topbar h-12 bg-white border-b border-gray-200 flex items-center px-4 gap-3 flex-shrink-0">
           <button
             onClick={() => setSidebarOpen(!sidebarOpen)}
+            data-tour="menu-button"
             className="qp-topbar-btn lg:hidden relative p-1.5 rounded-lg hover:bg-gray-100 text-gray-600 flex-shrink-0"
             aria-label={timerRunning ? 'Open menu (timer recording)' : 'Open menu'}
           >

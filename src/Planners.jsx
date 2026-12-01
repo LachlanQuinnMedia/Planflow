@@ -488,7 +488,7 @@ export default function Planners({ currentUser }) {
         <div className="text-xs text-gray-500">
           {activeStaff.length} active · {inactiveStaff.length} inactive
         </div>
-        <button
+        <button data-tour="planners-edit-me"
           onClick={() => setEditingStaff(activeStaff.find(s => s.id === currentUser.id))}
           className="px-3 py-1.5 text-xs bg-emerald-600 text-white rounded-lg hover:bg-emerald-700"
         >
