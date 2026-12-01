@@ -42,23 +42,46 @@ function fileIcon(name, isFolder) {
   return { label: ext.toUpperCase() || 'FILE', color: 'bg-gray-100 text-gray-600' }
 }
 
+// Office files open in the program on the computer (Word, Excel, PowerPoint...) through the
+// links Office registers for itself: "ms-word:ofe|u|<address of the file>" means open for editing.
+// Word then works on the live Microsoft 365 file, so co-authoring and saving carry on as normal.
+const OFFICE_APPS = [
+  { name: 'Word', scheme: 'ms-word', exts: ['doc', 'docx', 'docm', 'dot', 'dotx', 'rtf'] },
+  { name: 'Excel', scheme: 'ms-excel', exts: ['xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx'] },
+  { name: 'PowerPoint', scheme: 'ms-powerpoint', exts: ['ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx'] },
+  { name: 'Visio', scheme: 'ms-visio', exts: ['vsd', 'vsdx'] },
+  { name: 'Project', scheme: 'ms-project', exts: ['mpp'] },
+  { name: 'Publisher', scheme: 'ms-publisher', exts: ['pub'] },
+]
+const extOf = (name) => (String(name || '').split('.').pop() || '').toLowerCase()
+const officeApp = (name) => OFFICE_APPS.find(a => a.exts.includes(extOf(name))) || null
+
 function isOfficeFile(name) {
-  const ext = (name.split('.').pop() || '').toLowerCase()
-  return ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'].includes(ext)
+  return !!officeApp(name)
 }
 
 function appName(name) {
-  const ext = (name.split('.').pop() || '').toLowerCase()
-  if (['xls', 'xlsx'].includes(ext)) return 'Excel'
-  if (['ppt', 'pptx'].includes(ext)) return 'PowerPoint'
-  return 'Word'
+  return officeApp(name)?.name || (extOf(name) === 'pdf' ? 'your PDF program' : 'its program')
 }
 
-// Shows a read-only preview of the document inside QPlan, with an Edit button
-// that opens the full Word/Excel/PowerPoint Online editor (live co-authoring).
+// The link that opens an Office file in the desktop program. It needs the file's own address
+// (the library's address plus the path to the file), not the "view in the browser" address.
+// Returns null when that cannot be worked out, and the browser is used instead.
+function desktopLink(file, drives) {
+  const app = officeApp(file?.name)
+  if (!app || !file?.path) return null
+  const drive = (drives || []).find(d => d.id === file.driveId) || ((drives || []).length === 1 ? drives[0] : null)
+  if (!drive?.webUrl || !/^https:\/\//.test(drive.webUrl)) return null
+  const path = String(file.path).split('/').filter(Boolean).map(encodeURIComponent).join('/')
+  return `${app.scheme}:ofe|u|${drive.webUrl.replace(/\/+$/, '')}/${path}`
+}
+
+// Shows a read-only preview of the document inside QPlan. An Office file's Edit button opens it
+// in the program on the computer. Anything else (a PDF, a drawing) opens in Microsoft 365.
 function DocumentModal({ file, companyId, onClose }) {
   const [previewUrl, setPreviewUrl] = useState(null)
   const [state, setState] = useState('loading') // loading | ready | failed
+  const [drives, setDrives] = useState(drivesCache.companyId === companyId ? drivesCache.drives || [] : [])
 
   useEffect(() => {
     let cancelled = false
@@ -69,12 +92,26 @@ function DocumentModal({ file, companyId, onClose }) {
       else setState('failed')
     }
     load()
+    // Where the firm's libraries live, to build the link that opens the desktop program
+    loadDrives(companyId).then(cache => { if (!cancelled) setDrives(cache.drives || []) }, () => {})
     return () => { cancelled = true }
   }, [file, companyId])
 
-  const openEditor = () => window.open(file.webUrl, '_blank', 'noopener')
   const icon = fileIcon(file.name, false)
+  const office = officeApp(file.name)
   const app = appName(file.name)
+  const desktop = desktopLink(file, drives)
+  const blue = 'px-3 py-1.5 text-xs bg-blue-700 text-white rounded-lg hover:bg-blue-800 font-medium'
+  // The main button: the desktop program for an Office file, Microsoft 365 in the browser for the rest
+  const mainButton = (big) => desktop ? (
+    <a href={desktop} data-testid="doc-open-desktop" className={big ? `${blue} !px-4 !py-2` : blue} title={`Opens in ${app} on this computer. Your browser may ask once whether to allow it.`}>
+      {office ? `Edit in ${app}` : 'Open'}
+    </a>
+  ) : (
+    <a href={file.webUrl} target="_blank" rel="noopener noreferrer" data-testid="doc-open-browser-main" className={big ? `${blue} !px-4 !py-2` : blue}>
+      {office ? `Edit in ${app} for the web` : 'Open in Microsoft 365'}
+    </a>
+  )
 
   return (
     <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
@@ -86,11 +123,12 @@ function DocumentModal({ file, companyId, onClose }) {
             <span className="text-xs text-gray-600 bg-gray-100 px-2 py-0.5 rounded-full flex-shrink-0">Preview</span>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
-            <button onClick={openEditor}
-              className="px-3 py-1.5 text-xs bg-blue-700 text-white rounded-lg hover:bg-blue-800 font-medium"
-              title={`Open the full ${app} Online editor with live co-authoring`}>
-              Edit in {app} · live co-authoring
-            </button>
+            {mainButton(false)}
+            {desktop && file.webUrl && (
+              <a href={file.webUrl} target="_blank" rel="noopener noreferrer" data-testid="doc-open-browser" className="hidden sm:inline px-2 py-1.5 text-xs text-gray-600 hover:underline" title={`Use ${app} in the browser if it is not installed on this computer`}>
+                or in the browser
+              </a>
+            )}
             <button onClick={onClose} className="px-3 py-1.5 text-xs text-gray-500 hover:text-gray-600 rounded-lg hover:bg-gray-100" title="Close">✕ Close</button>
           </div>
         </div>
@@ -106,16 +144,16 @@ function DocumentModal({ file, companyId, onClose }) {
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6">
               <div className={`w-12 h-12 rounded-xl flex items-center justify-center text-lg font-semibold mb-3 ${icon.color}`}>{icon.label}</div>
               <div className="text-sm font-semibold mb-1">Preview not available for this file</div>
-              <div className="text-xs text-gray-500 max-w-sm mb-4">You can still open it in {app} Online. Editing and co-authoring work as normal.</div>
-              <button onClick={openEditor} className="px-4 py-2 text-xs bg-blue-700 text-white rounded-lg hover:bg-blue-800 font-medium">
-                Open in {app}
-              </button>
+              <div className="text-xs text-gray-500 max-w-sm mb-4">You can still open it{office ? ` in ${app}` : ''}. Editing works as normal.</div>
+              {mainButton(true)}
             </div>
           )}
         </div>
 
-        <div className="px-4 py-2 border-t border-gray-100 text-xs text-gray-500 flex-shrink-0">
-          This is a read-only preview. Click <span className="font-medium">Edit in {app}</span> to open the live document. Multiple planners can edit it at the same time, and changes save straight back to Microsoft 365.
+        <div className="px-4 py-2 border-t border-gray-100 text-xs text-gray-500 flex-shrink-0" data-testid="doc-footer">
+          {office
+            ? <>This is a read-only preview. <span className="font-medium">Edit in {app}</span> opens the live document in {app} on this computer. Several planners can edit it at once, and changes save straight back to Microsoft 365.</>
+            : <>This is a read-only preview. To change the file in {app}, open it in Microsoft 365 and choose <span className="font-medium">Open &gt; Open in app</span> there. That needs OneDrive running on the computer.</>}
         </div>
       </div>
     </div>

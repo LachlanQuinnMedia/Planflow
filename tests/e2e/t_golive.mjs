@@ -1,7 +1,7 @@
 // What had to be true before a whole firm could use QPlan for every new job:
 // only directors delete jobs and touch Xero, job numbers carry on in the firm's own style,
 // and passwords from before the security upgrade are replaced.
-import { open, db, ME, calls, authState } from './harness.mjs'
+import { open, db, ME, authState, msState } from './harness.mjs'
 import assert from 'node:assert/strict'
 import { nextJobNumber, jobNumberFormat, highestJobNumber } from '../../src/newJobHelp.js'
 import { parseFolderName } from '../../src/importParse.js'
@@ -141,5 +141,83 @@ const year = new Date().getFullYear(), yy = String(year).slice(2)
   assert.equal(await again.page.getByTestId('change-password').getByRole('button', { name: 'Cancel' }).count(), 1)
   console.log('3 not asked a second time; Change password is unchanged', again.errors); assert.deepEqual(again.errors, [])
   await again.browser.close(); authState.password = keepPassword
+}
+
+// ---------- 4. The Dashboard never turns into one long list: grouped, most urgent first
+{
+  const keep = db.jobs
+  const soon = (n) => { const d = new Date(Date.now() + n * 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+  const job = (n, extra = {}) => ({ id: `dj-${n}`, company_id: ME.company_id, code: `26${String(n).padStart(3, '0')}`, name: `Client ${n} - Street ${n} 26${String(n).padStart(3, '0')}`, client_type: 'individual', client_last_name: `Client ${n}`, address: `Street ${n}`,
+    status: 'Active', planner: null, planners: [], created_at: `2026-0${(n % 9) + 1}-10T01:00:00Z`, ...extra })
+  db.jobs = [
+    ...Array.from({ length: 60 }, (_, i) => job(i + 1)),                                                             // nobody on them yet, as after an import
+    ...Array.from({ length: 12 }, (_, i) => job(100 + i, { planner: 'Todd Grubb', planners: ['Todd Grubb'] })),
+    ...Array.from({ length: 5 }, (_, i) => job(200 + i, { planner: 'Lachlan Quinn', planners: ['Lachlan Quinn'] })),
+    job(300, { planner: 'Todd Grubb', planners: ['Todd Grubb'], decision_due_date: soon(9) }),
+    job(301, { planner: 'Clare Harvey', planners: ['Clare Harvey', 'Todd Grubb'], date_ir_response: soon(2) }),
+    job(302, { planner: 'Lachlan Quinn', planners: ['Lachlan Quinn'], decision_due_date: soon(-3) }),             // just missed
+    job(303, { planner: 'Todd Grubb', planners: ['Todd Grubb'], decision_due_date: soon(40) }),                    // not close enough to need attention
+    job(304, { decision_due_date: soon(-400) }),                                                                     // an old imported job: not "overdue"
+  ]
+  const { browser, page, errors } = await open('/')
+  await page.waitForSelector('[data-testid=dash-jobs]')
+  const panel = page.getByTestId('dash-jobs')
+  const tabs = await panel.locator('[role=tab]').allInnerTexts()
+  assert.deepEqual(tabs.map(t => t.replace(/\s+/g, ' ').trim()), ['Needs attention 3', 'Mine 6', 'Todd Grubb 15', 'Clare Harvey 1', 'No planner yet 61'], 'a tab for what needs attention, the director\'s own, each planner busiest first, and the unassigned')
+  const codes = () => panel.locator('[data-testid=dash-job]').evaluateAll(rows => rows.map(r => r.firstElementChild.innerText.trim()))
+  assert.deepEqual(await codes(), ['26302', '26301', '26300'], 'what needs attention opens first: the missed date, then the nearest')
+  assert.ok((await panel.innerText()).includes('Overdue') && (await panel.innerText()).includes('IR response'))
+  await panel.locator('[data-tab="planner:Todd Grubb"]').click()
+  const todd = await codes()
+  assert.equal(todd.length, 8, 'a long group shows its first eight'); assert.deepEqual(todd.slice(0, 3), ['26301', '26300', '26303'], 'dated jobs first, soonest at the top (a job shared with Todd counts as his too)')
+  assert.ok((await panel.innerText()).includes('Showing 8 of 15, most urgent first'))
+  await page.getByTestId('dash-more').click(); assert.equal((await codes()).length, 15)
+  await panel.locator('[data-tab=unassigned]').click()
+  assert.equal((await codes()).length, 8); assert.ok(!(await panel.innerText()).includes('Overdue'), 'a date from long ago does not make an old job overdue')
+  assert.ok(await page.locator('[data-testid=dash-job]').count() <= 8, 'the Dashboard holds a handful of rows, not every job in the firm')
+  assert.ok(await page.evaluate(() => document.querySelector('.qp-scroll, [data-tour=page]').scrollHeight) < 2600, 'no long scroll')
+  await panel.locator('[data-testid=dash-job]').first().click(); await page.waitForSelector('[data-tour=job-tabs]')
+  console.log('4 director dashboard: grouped tabs, urgent first, eight rows at a time', errors); assert.deepEqual(errors, [])
+  await browser.close()
+  // staff: their own jobs only, same order
+  asStaff()
+  const s = await open('/'); await s.page.waitForSelector('[data-testid=dash-my-jobs]')
+  const mine = await s.page.getByTestId('dash-my-jobs').locator('[data-testid=dash-job]').evaluateAll(rows => rows.map(r => r.firstElementChild.innerText.trim()))
+  assert.equal(mine.length, 8); assert.deepEqual(mine.slice(0, 3), ['26301', '26300', '26303'])
+  assert.equal(await s.page.getByTestId('dash-jobs').count(), 0)
+  // a phone: the same handful of rows, nothing wider than the screen
+  const ph = await open('/', { viewport: { width: 390, height: 844 } }); await ph.page.waitForSelector('[data-testid=dash-my-jobs]')
+  assert.ok(await ph.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+  console.log('4 staff dashboard: my jobs, urgent first, capped; fits a phone', s.errors, ph.errors); assert.deepEqual(s.errors, []); assert.deepEqual(ph.errors, [])
+  await s.browser.close(); await ph.browser.close(); asDirector(); db.jobs = keep
+}
+
+// ---------- 5. Edit opens Word, Excel and PowerPoint on the computer, not in a browser tab
+{
+  msState.moreFiles = [
+    { id: 'w1', name: '23037 Town Planning Brief.docx', isFolder: false, size: 113000, webUrl: 'https://example.sharepoint.com/_layouts/15/Doc.aspx?sourcedoc=1', driveId: 'd2', path: 'Current Projects/Smith & Co_Bay 26001/23037 Town Planning Brief.docx' },
+    { id: 'p1', name: 'Decision Notice.pdf', isFolder: false, size: 550000, webUrl: 'https://example.sharepoint.com/dn.pdf', driveId: 'd2', path: 'Current Projects/Decision Notice.pdf' },
+  ]
+  const { browser, page, errors } = await open('/')
+  await page.waitForSelector('[data-tour=dash-stats]'); await page.locator('[data-tour=nav-docs]').click()
+  await page.getByRole('button', { name: 'OneDrive · Microsoft 365' }).click(); await page.waitForSelector('text=23037 Town Planning Brief.docx')
+  await page.locator('text=23037 Town Planning Brief.docx').click(); await page.waitForSelector('[data-testid=doc-open-desktop]')
+  const word = page.getByTestId('doc-open-desktop').first()
+  assert.equal((await word.innerText()).trim(), 'Edit in Word')
+  assert.equal(await word.getAttribute('href'), 'ms-word:ofe|u|https://example.sharepoint.com/sites/HPC/Shared%20Documents/Current%20Projects/Smith%20%26%20Co_Bay%2026001/23037%20Town%20Planning%20Brief.docx', 'the file\'s own address, opened for editing in Word')
+  assert.equal(await word.getAttribute('target'), null, 'no new browser tab')
+  assert.equal(await page.getByTestId('doc-open-browser').getAttribute('href'), 'https://example.sharepoint.com/_layouts/15/Doc.aspx?sourcedoc=1', 'the browser is still there for a computer without Word')
+  assert.ok((await page.getByTestId('doc-footer').innerText()).includes('in Word on this computer'))
+  await page.getByRole('button', { name: /Close/ }).click()
+  await page.locator('text=Fee schedule.xlsx').click(); await page.waitForSelector('[data-testid=doc-open-desktop]')
+  assert.equal(await page.getByTestId('doc-open-desktop').first().getAttribute('href'), 'ms-excel:ofe|u|https://example-my.sharepoint.com/personal/office_hpc_example/Documents/Fee%20schedule.xlsx')
+  assert.equal((await page.getByTestId('doc-open-desktop').first().innerText()).trim(), 'Edit in Excel')
+  await page.getByRole('button', { name: /Close/ }).click()
+  // a PDF has no such link: it is not offered Word, and the footer says how to get it into its own program
+  await page.locator('text=Decision Notice.pdf').click(); await page.waitForSelector('[data-testid=doc-open-browser-main]')
+  assert.equal(await page.getByTestId('doc-open-desktop').count(), 0)
+  assert.ok(!(await page.locator('.fixed').last().innerText()).includes('Word')); assert.ok((await page.getByTestId('doc-footer').innerText()).includes('Open in app'))
+  console.log('5 Edit in Word and Excel open the desktop program on the file itself; a PDF is not offered Word', errors); assert.deepEqual(errors, [])
+  await browser.close(); msState.moreFiles = []
 }
 console.log('GO-LIVE TESTS PASSED')

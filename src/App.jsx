@@ -720,8 +720,8 @@ export default function App() {
   useEffect(() => {
     if (!myId) return
     let cancelled = false
-    callFunction('auth', 'password_status').then(
-      res => { if (!cancelled) setPasswordCheck({ userId: myId, state: res?.mustChange === true ? 'must' : 'ok' }) },
+    supabase.rpc('password_status').then(
+      ({ data }) => { if (!cancelled) setPasswordCheck({ userId: myId, state: data === true ? 'must' : 'ok' }) },
       () => { if (!cancelled) setPasswordCheck({ userId: myId, state: 'ok' }) })
     return () => { cancelled = true }
   }, [myId])

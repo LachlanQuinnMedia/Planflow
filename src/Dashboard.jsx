@@ -126,6 +126,96 @@ function extractDueDates(job, withinDays = 30) {
   return dates.sort((a, b) => a.daysUntil - b.daysUntil)
 }
 
+// The next date a job has coming up (or has just missed), which is what decides how urgent it is.
+// A date long past is left out: an old job brought in from a folder is not "overdue".
+function nextDue(job, today = todayBrisbane()) {
+  let best = null
+  const look = (label, dateStr, rules = {}) => {
+    if (!dateStr) return
+    const days = calendarDaysUntil(dateStr, today)
+    if (days === null || days < -60) return
+    if (best === null || days < best.days) best = { days, label, date: dateStr, rules }
+  }
+  look('Decision due', job.decision_due_date)
+  look('IR response', job.date_ir_response)
+  look('Referral', job.date_referral)
+  look('Public notice ends', job.date_public_notice_end, stageDayRules('notification'))
+  look('Decision', job.date_decision)
+  if (job.da_stages) {
+    const stageLabels = { application: 'Application stage', referral: 'Referral stage', information: 'Information request', notification: 'Public notification', decision: 'Decision stage' }
+    for (const [key, label] of Object.entries(stageLabels)) {
+      const stage = job.da_stages[key]
+      if (stage?.status === 'active' && stage?.endDate) look(label, stage.endDate, stageDayRules(key))
+    }
+  }
+  return best ? { ...best, businessDays: businessDaysUntil(best.date, job.council, today, best.rules) } : null
+}
+// Most urgent first: overdue, then the nearest date, then jobs with no date (the newest of those first)
+function byPriority(a, b) {
+  const da = a.due ? a.due.days : Infinity, dbb = b.due ? b.due.days : Infinity
+  if (da !== dbb) return da - dbb
+  return String(b.job.created_at || '').localeCompare(String(a.job.created_at || ''))
+}
+const ATTENTION_DAYS = 14 // a date this close (or missed) puts a job under "Needs attention"
+const FIRST_ROWS = 8      // rows shown before "Show more"
+
+// The firm's current jobs, a group at a time and most urgent first, so the Dashboard never
+// turns into one long list. Directors get a tab for what needs attention and one per planner.
+// `groups`: [{ id, label, jobs }]. The first group with anything in it is shown.
+function JobGroups({ title, groups, onNavigate, showPlanner = true, emptyText = 'No active jobs.', testId = 'dash-jobs' }) {
+  const [picked, setPicked] = useState(null)
+  const [rows, setRows] = useState(FIRST_ROWS)
+  const today = todayBrisbane()
+  const tab = groups.find(g => g.id === picked) || groups.find(g => g.jobs.length > 0) || groups[0]
+  const list = (tab?.jobs || []).map(job => ({ job, due: nextDue(job, today) })).sort(byPriority)
+  const shown = list.slice(0, rows)
+  const choose = (id) => { setPicked(id); setRows(FIRST_ROWS) }
+  return (
+    <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4" data-testid={testId}>
+      <div className="flex items-center justify-between mb-3 gap-3">
+        <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider">{title}</div>
+        <button onClick={() => onNavigate('jobs')} className="text-xs text-emerald-600 hover:underline flex-shrink-0">All jobs →</button>
+      </div>
+      {groups.length > 1 && (
+        <div className="flex flex-wrap gap-1.5 mb-3" role="tablist" aria-label={title}>
+          {groups.map(g => (
+            <button key={g.id} role="tab" aria-selected={tab?.id === g.id} data-tab={g.id} onClick={() => choose(g.id)}
+              className={`px-2.5 py-1 text-xs rounded-lg border transition-colors ${tab?.id === g.id ? 'bg-emerald-50 border-emerald-300 text-emerald-700 font-medium' : 'border-gray-200 text-gray-600 hover:bg-gray-50'} ${g.jobs.length === 0 ? 'opacity-60' : ''}`}>
+              {g.label} <span className={g.tone === 'alert' && g.jobs.length > 0 ? 'ml-0.5 px-1.5 rounded-full bg-amber-100 text-amber-700 font-semibold' : 'ml-0.5 text-gray-500'}>{g.jobs.length.toLocaleString()}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {list.length === 0 ? (
+        <div className="text-xs text-gray-500 py-2">{tab?.empty || emptyText}</div>
+      ) : shown.map(({ job, due }) => (
+        <div key={job.id} data-testid="dash-job" onClick={() => onNavigate('jobdetail', job)} className="flex items-center gap-2 py-2 border-b border-gray-100 last:border-0 cursor-pointer hover:bg-gray-50 rounded-lg px-1">
+          <div className="text-xs font-medium text-emerald-600 w-[72px] flex-shrink-0">{job.code}</div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium truncate">{jobListName(job)}</div>
+            {showPlanner && <div className="text-xs text-gray-500 truncate md:hidden">{job.planner || 'No planner yet'}</div>}
+          </div>
+          {showPlanner && <div className="hidden md:block w-28 flex-shrink-0 text-xs text-gray-600 truncate">{job.planner || <span className="text-gray-400">No planner yet</span>}</div>}
+          <div className="hidden sm:block w-12 flex-shrink-0 text-center">{job.app_type && <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${appTypeBadge(job.app_type)}`}>{job.app_type}</span>}</div>
+          {job.status !== 'Active' && <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0 ${statusBadge[job.status] || 'bg-gray-100 text-gray-600'}`}>{job.status}</span>}
+          <div className="flex items-center justify-end gap-1.5 flex-shrink-0 sm:w-48">
+            {due ? <><span className="hidden sm:inline text-xs text-gray-500 truncate">{due.label}</span><DueDateBadge daysUntil={due.days} businessDays={due.days >= 0 ? due.businessDays : null} /></> : <span className="hidden sm:inline text-xs text-gray-400">No dates set</span>}
+          </div>
+        </div>
+      ))}
+      {list.length > FIRST_ROWS && (
+        <div className="flex items-center justify-between pt-2 text-xs text-gray-500">
+          <span>Showing {Math.min(rows, list.length).toLocaleString()} of {list.length.toLocaleString()}, most urgent first</span>
+          <span className="flex gap-3">
+            {rows > FIRST_ROWS && <button onClick={() => setRows(FIRST_ROWS)} className="text-gray-600 hover:underline">Show fewer</button>}
+            {rows < list.length && <button onClick={() => setRows(r => r + 20)} data-testid="dash-more" className="text-emerald-600 hover:underline font-medium">Show more</button>}
+          </span>
+        </div>
+      )}
+    </div>
+  )
+}
+
 // Countdown in business days (falls back to calendar days if business days are not supplied)
 function DueDateBadge({ daysUntil, businessDays }) {
   const base = 'text-xs px-2 py-0.5 rounded-full font-medium whitespace-nowrap'
@@ -429,36 +519,9 @@ function PlannerView({ planner, onNavigate, allJobs }) {
       <JobSearchPanel onNavigate={onNavigate} isDirector={false} jobs={allJobs} />
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-        <div className="bg-white rounded-xl border border-gray-200 p-4">
-          <div className="flex items-center justify-between mb-3">
-            <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider">My active jobs</div>
-            <button onClick={() => onNavigate('jobs')} className="text-xs text-emerald-600 hover:underline">All jobs →</button>
-          </div>
-          {myJobs.length === 0 ? (
-            <div className="text-xs text-gray-500">No active jobs assigned.</div>
-          ) : myJobs.map(job => (
-            <div key={job.id} onClick={() => onNavigate('jobdetail', job)} className="cursor-pointer hover:opacity-80 py-2 border-b border-gray-100 last:border-0">
-              <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                <div className="text-xs font-medium text-emerald-600 w-16 flex-shrink-0">{job.code}</div>
-                <div className="flex-1 text-xs font-medium truncate">{jobListName(job)}</div>
-                <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${appTypeBadge(job.app_type)}`}>{job.app_type}</span>
-                <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${statusBadge[job.status] || 'bg-gray-100 text-gray-600'}`}>{job.status}</span>
-              </div>
-              <div className="ml-0 sm:ml-16 flex flex-wrap gap-x-4">
-                {job.date_ir_response && (
-                  <div className={`text-xs ${isUrgent(job.date_ir_response) ? 'text-amber-600 font-medium' : 'text-gray-500'}`}>
-                    IR: {formatDateShort(job.date_ir_response)}
-                  </div>
-                )}
-                {job.decision_due_date && (
-                  <div className="text-xs text-gray-500">Decision: {formatDateShort(job.decision_due_date)}</div>
-                )}
-              </div>
-            </div>
-          ))}
-          <button onClick={() => onNavigate('newjob')} className="mt-3 w-full py-1.5 text-xs border border-dashed border-gray-300 rounded-lg text-gray-500 hover:border-emerald-400 hover:text-emerald-600 transition-colors">
-            + New job
-          </button>
+        <div>
+          <JobGroups title="My active jobs" testId="dash-my-jobs" onNavigate={onNavigate} showPlanner={false} emptyText="No active jobs assigned."
+            groups={[{ id: 'mine', label: 'Mine', jobs: myJobs }]} />
         </div>
 
         <div className="flex flex-col gap-3">
@@ -504,6 +567,21 @@ function DirectorView({ onNavigate, allJobs, viewingAs }) {
     return dates
   })
 
+  // The tabs on the Active jobs panel. "Needs attention" is any job with a date in the next two
+  // weeks, or just missed. Then the director's own jobs, each planner busiest first, and the
+  // jobs nobody has been given yet.
+  const today = todayBrisbane()
+  const onJob = (j, p) => j.planner === p || (Array.isArray(j.planners) && j.planners.includes(p))
+  const people = [...new Set(activeJobs.flatMap(j => [j.planner, ...(Array.isArray(j.planners) ? j.planners : [])]).filter(Boolean))]
+    .map(p => ({ p, jobs: activeJobs.filter(j => onJob(j, p)) }))
+    .sort((a, b) => (a.p === viewingAs ? -1 : b.p === viewingAs ? 1 : b.jobs.length - a.jobs.length || a.p.localeCompare(b.p)))
+  const unassigned = activeJobs.filter(j => !j.planner && !(Array.isArray(j.planners) && j.planners.length))
+  const jobTabs = [
+    { id: 'attention', label: 'Needs attention', tone: 'alert', empty: 'Nothing is due in the next two weeks.', jobs: activeJobs.filter(j => { const d = nextDue(j, today); return !!d && d.days <= ATTENTION_DAYS }) },
+    ...people.map(({ p, jobs }) => ({ id: `planner:${p}`, label: p === viewingAs ? 'Mine' : p, jobs })),
+    ...(unassigned.length ? [{ id: 'unassigned', label: 'No planner yet', jobs: unassigned }] : []),
+  ]
+
   // My jobs as director (for left column of key dates)
   const myJobs = allJobs.filter(j =>
     j.status !== 'Complete' &&
@@ -539,70 +617,11 @@ function DirectorView({ onNavigate, allJobs, viewingAs }) {
         </div>
       )}
 
-      {/* Active jobs table */}
-      <div className="hidden md:block bg-white rounded-xl border border-gray-200 p-4 mb-4">
-        <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">All active jobs by planner</div>
-        <div className="qp-row min-w-[690px] grid grid-cols-[80px_1fr_90px_55px_65px_70px_80px] gap-2 pb-2 mb-1 border-b border-gray-200">
-          {['Job', 'Name', 'Planner', 'Type', 'Status', 'Budget', 'Decision'].map(h => (
-            <div key={h} className="text-xs text-gray-500">{h}</div>
-          ))}
-        </div>
-        {activeJobs.map(job => (
-          <div key={job.id} onClick={() => onNavigate('jobdetail', job)} className="qp-row min-w-[690px] grid grid-cols-[80px_1fr_90px_55px_65px_70px_80px] gap-2 py-2 border-b border-gray-100 last:border-0 items-center cursor-pointer hover:bg-gray-50 rounded-lg px-1">
-            <div className="text-xs font-medium text-emerald-600">{job.code}</div>
-            <div className="text-xs font-medium truncate">{jobListName(job)}</div>
-            <div className="text-xs text-gray-600 truncate">{job.planner || '-'}</div>
-            <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${appTypeBadge(job.app_type)}`}>{job.app_type}</span>
-            <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${statusBadge[job.status] || 'bg-gray-100 text-gray-600'}`}>{job.status}</span>
-            <div className="text-xs text-gray-600">{job.budget_hours ? `${job.budget_hours}h` : '-'}</div>
-            <div className="text-xs text-gray-600">{formatDateShort(job.decision_due_date || job.date_decision)}</div>
-          </div>
-        ))}
-      </div>
-
-      {/* Mobile active jobs */}
-      <div className="md:hidden space-y-2 mb-4">
-        <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Active jobs</div>
-        {activeJobs.map(job => (
-          <div key={job.id} onClick={() => onNavigate('jobdetail', job)} className="bg-white rounded-xl border border-gray-200 p-3 cursor-pointer active:bg-gray-50">
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-semibold text-emerald-600">{job.code}</span>
-              <div className="flex gap-1.5">
-                <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${appTypeBadge(job.app_type)}`}>{job.app_type}</span>
-                <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${statusBadge[job.status] || 'bg-gray-100 text-gray-600'}`}>{job.status}</span>
-              </div>
-            </div>
-            <div className="text-xs font-medium text-gray-800 mb-0.5">{jobListName(job)}</div>
-            <div className="flex items-center justify-between mt-1.5">
-              <span className="text-xs text-gray-500">{job.planner || '-'}</span>
-              <span className="text-xs text-gray-500">Decision: {formatDateShort(job.decision_due_date || job.date_decision)}</span>
-            </div>
-          </div>
-        ))}
-      </div>
+      {/* Current jobs: what needs attention first, then a tab for each planner */}
+      <JobGroups title="Active jobs" onNavigate={onNavigate} groups={jobTabs} />
 
       {/* Key dates - two column panel */}
       <KeyDatesPanel myJobs={myJobs} allJobs={activeJobs} viewingAs={viewingAs} />
-
-      {/* Planner cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 mt-4">
-        {allPlanners.map(planner => {
-          const pJobs = activeJobs.filter(j => j.planner === planner)
-          const pUrgent = pJobs.flatMap(j => extractDueDates(j, 7))
-          return (
-            <div key={planner} className="bg-white rounded-xl border border-gray-200 p-3">
-              <div className="text-xs font-semibold mb-1">{planner}</div>
-              <div className="text-xs text-gray-500 mb-2">{pJobs.length} active jobs · {pUrgent.length} dates due this week</div>
-              {pJobs.map(j => (
-                <div key={j.id} className="flex items-center gap-1.5 py-1 border-b border-gray-50 last:border-0">
-                  <span className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${appTypeBadge(j.app_type)}`}>{j.app_type}</span>
-                  <div className="text-xs truncate">{j.code}</div>
-                </div>
-              ))}
-            </div>
-          )
-        })}
-      </div>
     </div>
   )
 }

@@ -133,10 +133,11 @@ export async function installMocks(page) {
         authState.mustChange = false // a new password clears the "choose a new one" mark
         return send({ success: true })
       }
-      // passwords from before the security upgrade have to be replaced once
-      if (action === 'password_status') return send({ success: true, mustChange: authState.mustChange === true })
+
       return send({ error: 'Unknown action' }, 400)
     }
+    // passwords from before the security upgrade have to be replaced once
+    if (url.pathname === '/rest/v1/rpc/password_status') return send(authState.mustChange === true)
     if (url.pathname === '/rest/v1/rpc/record_ms_admin_consent') {
       authState.consent.push({ ...body, auth: req.headers()['authorization'] })
       const c = db.companies[0]
@@ -237,8 +238,8 @@ export async function installMocks(page) {
       // An admin-only account: no OneDrive of its own, only the firm's SharePoint libraries
       if (action === 'drives' && msState.noOneDrive) return send({ success: true, drives: [{ id: 'd2', name: 'HPC / Documents', kind: 'sharepoint', webUrl: 'https://example.sharepoint.com/docs' }], sharepointError: null })
       if (action === 'list' && msState.noOneDrive && !body.drive_id) return send({ success: false, error: "User's mysite not found." }, 400)
-      if (action === 'drives') return send({ success: true, drives: [{ id: 'd1', name: 'OneDrive', kind: 'onedrive' }, { id: 'd2', name: 'HPC / Documents', kind: 'sharepoint' }], sharepointError: null })
-      if (action === 'list') return send({ success: true, items: [{ id: 'f-jobs', name: 'Jobs', isFolder: true, childCount: 12, path: 'Jobs', webUrl: 'https://x', driveId: 'd1' }, { id: 'f-a', name: 'Admin', isFolder: true, childCount: 3, path: 'Admin', webUrl: 'https://x', driveId: 'd1' }, { id: 'file1', name: 'Fee schedule.xlsx', isFolder: false, size: 20000, webUrl: 'https://x', driveId: 'd1', path: 'Fee schedule.xlsx' }] })
+      if (action === 'drives') return send({ success: true, drives: [{ id: 'd1', name: 'OneDrive', kind: 'onedrive', webUrl: 'https://example-my.sharepoint.com/personal/office_hpc_example/Documents' }, { id: 'd2', name: 'HPC / Documents', kind: 'sharepoint', webUrl: 'https://example.sharepoint.com/sites/HPC/Shared%20Documents/' }], sharepointError: null })
+      if (action === 'list') return send({ success: true, items: [{ id: 'f-jobs', name: 'Jobs', isFolder: true, childCount: 12, path: 'Jobs', webUrl: 'https://x', driveId: 'd1' }, { id: 'f-a', name: 'Admin', isFolder: true, childCount: 3, path: 'Admin', webUrl: 'https://x', driveId: 'd1' }, { id: 'file1', name: 'Fee schedule.xlsx', isFolder: false, size: 20000, webUrl: 'https://x', driveId: 'd1', path: 'Fee schedule.xlsx' }, ...(msState.moreFiles || [])] })
       return send({ success: true })
     }
     if (url.pathname.startsWith('/functions/v1/calendar-outlook')) {

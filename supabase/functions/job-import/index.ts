@@ -96,6 +96,48 @@ const slim = (i: any, inFolder?: string) => ({
   ...(inFolder ? { in: inFolder.slice(0, 80) } : {}),
 })
 
+// The names and dates of what is in up to 12 job folders, and one level down in each.
+// Returns { inside: { folderId: { items } }, later: [ids to ask for again], wait?: seconds }.
+async function lookInside(token: string, folders: any[]) {
+  const asked = folders.slice(0, MAX_LOOK)
+    .map((f: any) => ({ id: String(f?.id || ''), driveId: String(f?.driveId || '') }))
+    .filter((f: any) => SAFE_ID.test(f.id) && (!f.driveId || SAFE_ID.test(f.driveId)))
+  const inside: Record<string, any> = {}
+  const later: string[] = []
+  if (!asked.length) return { inside, later }
+
+  // 1. What is in each job folder
+  const first: any = await graphBatch(token, asked.map((f: any, n: number) => ({ id: String(n), url: childrenUrl(f.driveId, f.id) })))
+  if ('busy' in first) return { inside, later: asked.map((f: any) => f.id), wait: first.busy }
+  const subs: { job: string, driveId: string, id: string, name: string }[] = []
+  asked.forEach((f: any, n: number) => {
+    const r = first.out.get(String(n))
+    if (!r || r.status === 429 || r.status >= 500) { later.push(f.id); return }
+    if (r.status !== 200) { inside[f.id] = { missing: true, items: [] }; return }
+    const kids = Array.isArray(r.body?.value) ? r.body.value : []
+    inside[f.id] = { items: kids.slice(0, MAX_ITEMS).map((k: any) => slim(k)) }
+    for (const k of kids.filter((k: any) => !!k.folder && SAFE_ID.test(String(k.id || ''))).slice(0, MAX_SUBFOLDERS)) {
+      subs.push({ job: f.id, driveId: f.driveId, id: String(k.id), name: String(k.name || '') })
+    }
+  })
+
+  // 2. One level down: firms keep the real documents in sub-folders ("Council", "Reports")
+  for (let at = 0; at < subs.length; at += 20) {
+    const lot = subs.slice(at, at + 20)
+    const ask = () => graphBatch(token, lot.map((s, n) => ({ id: String(n), url: childrenUrl(s.driveId, s.id) })))
+    let res: any = await ask()
+    if ('busy' in res) { await wait(Math.min(res.busy, 8) * 1000); res = await ask() }
+    if ('busy' in res) break // what has been read so far is still returned
+    lot.forEach((s, n) => {
+      const r = res.out.get(String(n))
+      if (!r || r.status !== 200 || !inside[s.job]) return
+      const room = MAX_ITEMS - inside[s.job].items.length
+      if (room > 0) inside[s.job].items.push(...(Array.isArray(r.body?.value) ? r.body.value : []).slice(0, room).map((k: any) => slim(k, s.name)))
+    })
+  }
+  return { inside, later }
+}
+
 function cleanPath(parentPath?: string | null, name?: string | null) {
   const base = (parentPath || '').replace(/^\/drives\/[^/]+\/root:?/, '').replace(/^\/drive\/root:?/, '')
   return decodeURIComponent([base.replace(/^\//, ''), name || ''].filter(Boolean).join('/'))
@@ -143,42 +185,7 @@ Deno.serve(async (req) => {
       const token = await getValidToken(caller.company_id)
       if (!token) return json({ success: false, connected: false, error: 'Microsoft 365 is not connected.' })
       const asked = (Array.isArray(body.folders) ? body.folders : []).slice(0, MAX_LOOK)
-        .map((f: any) => ({ id: String(f?.id || ''), driveId: String(f?.driveId || '') }))
-        .filter((f: any) => SAFE_ID.test(f.id) && (!f.driveId || SAFE_ID.test(f.driveId)))
-      if (!asked.length) return json({ success: true, inside: {}, later: [] })
-
-      const inside: Record<string, any> = {}
-      const later: string[] = []
-
-      // 1. What is in each job folder
-      const first: any = await graphBatch(token, asked.map((f: any, n: number) => ({ id: String(n), url: childrenUrl(f.driveId, f.id) })))
-      if ('busy' in first) return json({ success: true, inside: {}, later: asked.map((f: any) => f.id), wait: first.busy })
-      const subs: { job: string, driveId: string, id: string, name: string }[] = []
-      asked.forEach((f: any, n: number) => {
-        const r = first.out.get(String(n))
-        if (!r || r.status === 429 || r.status >= 500) { later.push(f.id); return }
-        if (r.status !== 200) { inside[f.id] = { missing: true, items: [] }; return }
-        const kids = Array.isArray(r.body?.value) ? r.body.value : []
-        inside[f.id] = { items: kids.slice(0, MAX_ITEMS).map((k: any) => slim(k)) }
-        for (const k of kids.filter((k: any) => !!k.folder && SAFE_ID.test(String(k.id || ''))).slice(0, MAX_SUBFOLDERS)) {
-          subs.push({ job: f.id, driveId: f.driveId, id: String(k.id), name: String(k.name || '') })
-        }
-      })
-
-      // 2. One level down: firms keep the real documents in sub-folders ("Council", "Reports")
-      for (let at = 0; at < subs.length; at += 20) {
-        const lot = subs.slice(at, at + 20)
-        let res: any = await graphBatch(token, lot.map((s, n) => ({ id: String(n), url: childrenUrl(s.driveId, s.id) })))
-        if ('busy' in res) { await wait(Math.min(res.busy, 8) * 1000); res = await graphBatch(token, lot.map((s, n) => ({ id: String(n), url: childrenUrl(s.driveId, s.id) }))) }
-        if ('busy' in res) break // what has been read so far is still returned
-        lot.forEach((s, n) => {
-          const r = res.out.get(String(n))
-          if (!r || r.status !== 200 || !inside[s.job]) return
-          const room = MAX_ITEMS - inside[s.job].items.length
-          if (room > 0) inside[s.job].items.push(...(Array.isArray(r.body?.value) ? r.body.value : []).slice(0, room).map((k: any) => slim(k, s.name)))
-        })
-      }
-      return json({ success: true, inside, later })
+      return json({ success: true, ...(await lookInside(token, asked)) })
     }
 
     return json({ success: false, error: 'Unknown action' }, 400)
