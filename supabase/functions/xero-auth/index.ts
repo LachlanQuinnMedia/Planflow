@@ -102,6 +102,10 @@ serve(async (req) => {
     if (!caller) return json({ success: false, error: 'Please sign in to QPlan again.' }, 401)
     // The company always comes from the signed-in person, never from the request
     const company_id = caller.company_id
+    // Connecting, disconnecting and sending anything to Xero are for directors. Staff can only look.
+    if (['callback', 'disconnect', 'create_contact', 'create_invoice'].includes(action || '') && caller.role !== 'director') {
+      return json({ success: false, error: 'Only a director can do this in Xero.' }, 403)
+    }
 
     if (action === 'callback') {
       const { code } = body

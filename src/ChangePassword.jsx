@@ -1,10 +1,12 @@
 // src/ChangePassword.jsx
 // Change your own password while signed in. The current password is checked on the server.
+// `forced` is the one-off version: an account whose password dates from before the security
+// change must choose a new one before carrying on. It cannot be closed, only finished or logged out of.
 import { useState } from 'react'
 import { callFunction } from './supabase'
 import { notify } from './notify'
 
-export default function ChangePassword({ onClose }) {
+export default function ChangePassword({ onClose, forced = false, onLogout }) {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [again, setAgain] = useState('')
@@ -21,17 +23,19 @@ export default function ChangePassword({ onClose }) {
     setSaving(false)
     if (!res.success) { setError(res.error || 'Could not change the password. Please try again.'); return }
     notify.success('Password changed. Use the new one next time you log in.')
-    onClose()
+    onClose(true)
   }
 
   const field = 'w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-emerald-400'
   const type = show ? 'text' : 'password'
   return (
-    <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center px-4" data-testid="change-password">
+    <div className={`fixed inset-0 z-50 flex items-center justify-center px-4 ${forced ? 'bg-black/60' : 'bg-black/40'}`} data-testid="change-password" data-forced={forced ? 'yes' : 'no'}>
       <div className="bg-white rounded-xl border border-gray-200 w-full max-w-sm">
         <div className="px-5 py-4 border-b border-gray-100">
-          <div className="text-sm font-semibold">Change password</div>
-          <div className="text-xs text-gray-500 mt-0.5">You stay logged in on this device. Passwords are case sensitive.</div>
+          <div className="text-sm font-semibold">{forced ? 'Please choose a new password' : 'Change password'}</div>
+          <div className="text-xs text-gray-500 mt-0.5">{forced
+            ? 'QPlan\'s security was upgraded, and every password set before the upgrade has to be replaced. It takes a minute and is only asked once. Passwords are case sensitive.'
+            : 'You stay logged in on this device. Passwords are case sensitive.'}</div>
         </div>
         <form className="px-5 py-4 space-y-3" onSubmit={e => { e.preventDefault(); save() }}>
           <div>
@@ -49,8 +53,10 @@ export default function ChangePassword({ onClose }) {
           <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer"><input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} /> Show passwords</label>
           {error && <div data-testid="cp-error" className="bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-xs text-red-700">{error}</div>}
           <div className="flex gap-2 justify-end pt-1">
-            <button type="button" onClick={onClose} className="px-4 py-2 text-xs border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
-            <button type="submit" disabled={saving} className="px-4 py-2 text-xs bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 font-medium">{saving ? 'Changing...' : 'Change password'}</button>
+            {forced
+              ? <button type="button" onClick={onLogout} className="px-4 py-2 text-xs border border-gray-200 rounded-lg hover:bg-gray-50">Log out</button>
+              : <button type="button" onClick={() => onClose(false)} className="px-4 py-2 text-xs border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>}
+            <button type="submit" disabled={saving} className="px-4 py-2 text-xs bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 font-medium">{saving ? 'Changing...' : forced ? 'Save new password' : 'Change password'}</button>
           </div>
         </form>
       </div>

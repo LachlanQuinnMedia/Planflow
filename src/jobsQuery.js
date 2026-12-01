@@ -39,3 +39,15 @@ export async function countArchive() {
   const { count } = await supabase.from('jobs').select('id', { count: 'exact', head: true }).not('imported_at', 'is', null).eq('status', 'Complete')
   return count || 0
 }
+
+// Every job number the firm has, old jobs included. Used to work out the next number.
+export async function fetchJobCodes() {
+  const codes = []
+  for (let from = 0; from < 200000; from += 1000) {
+    const { data, error } = await supabase.from('jobs').select('code').range(from, from + 999)
+    if (error || !data) break
+    codes.push(...data.map(j => j.code))
+    if (data.length < 1000) break
+  }
+  return codes
+}

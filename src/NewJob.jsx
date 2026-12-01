@@ -9,23 +9,10 @@ import { useFirm, templateFileName } from './firm'
 import ZoneField from './ZoneField'
 import ReferralField from './ReferralField'
 import ClientPicker from './ClientPicker'
-import { pastClients, usualCouncil, lastCouncil, rememberCouncil } from './newJobHelp'
+import { pastClients, usualCouncil, lastCouncil, rememberCouncil, nextJobNumber } from './newJobHelp'
+import { COUNCILS } from './councils'
+import { fetchJobCodes } from './jobsQuery'
 
-const COUNCILS = [
-  'Balina Shire Council', 'Banana Shire Council', 'Brisbane City Council',
-  'Bundaberg Regional Council', 'Cairns Regional Council', 'Cassowary Coast Regional Council',
-  'Charters Towers Regional Council', 'City of Gold Coast', 'City of Moreton Bay',
-  'Cloncurry Shire Council', 'Fraser Coast Regional Council', 'Gladstone Regional Council',
-  'Gympie Regional Council', 'Ipswich City Council', 'Issac Regional Council',
-  'Laidley Shire Council', 'Livingstone Shire Council', 'Lockyer Valley Regional Council',
-  'Logan City Council', 'Mackay Regional Council', 'Maranoa Regional Council',
-  'Noosa Shire Council', 'Port of Brisbane', 'QDC Codes', 'Redland City Council',
-  'Rockhampton Regional Council', 'Scenic Rim Regional Council', 'Somerset Regional Council',
-  'South Burnett Regional Council', 'South Pine Sports Complex Development Code',
-  'Southern Downs Regional Council', 'Sunshine Coast Regional Council',
-  'Tablelands Regional Council', 'The Mill at Moreton Bay', 'Toowoomba Regional Council',
-  'Townsville City Council', 'Western Downs Regional Council', 'Whitsunday Regional Council', 'Other',
-]
 
 const COMPLEXITY_OPTIONS = [
   { value: 'C1', label: 'C1: Simple', description: 'Straightforward application, minimal issues expected', color: 'border-gray-300 bg-gray-50 text-gray-700', activeColor: 'border-gray-500 bg-gray-100 text-gray-800' },
@@ -290,17 +277,9 @@ export default function NewJob({ onNavigate, currentUser }) {
   }
   const togglePlanner = (name) => setSelectedPlanners(prev => prev.includes(name) ? prev.filter(p => p !== name) : [...prev, name])
 
-  // Sequential job code: YYYY-001, YYYY-002 ... (next number after the highest existing one this year)
-  const generateJobCode = async () => {
-    const year = new Date().getFullYear()
-    const { data } = await supabase.from('jobs').select('code').like('code', `${year}-%`)
-    let max = 0
-    for (const row of data || []) {
-      const n = parseInt(String(row.code).split('-')[1], 10)
-      if (!isNaN(n) && n > max) max = n
-    }
-    return `${year}-${String(max + 1).padStart(3, '0')}`
-  }
+  // The next job number, in the firm's own style (2026-001 or 26001): one after the highest this
+  // year, or the number the firm said to carry on from (Firm settings > Job numbers) if that is higher.
+  const generateJobCode = async () => nextJobNumber(await fetchJobCodes(), firm.setup, new Date().getFullYear())
 
   // Director: choose the folder that new job folders are created in (saved once for the firm)
   const handlePickRoot = async (folder) => {

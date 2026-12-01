@@ -1,10 +1,13 @@
 // supabase/functions/job-import/index.ts
 // Reads the names of a firm's job folders from its Microsoft 365, so old jobs can be brought
-// into QPlan in one go. Directors only. It only reads folder names. It never changes anything
-// in Microsoft 365, and it creates no jobs: the app shows a preview first and the director
-// confirms.
+// into QPlan in one go. Directors only. It reads names and dates only: the folders, and the
+// files and sub-folders inside each job folder. It never opens a file, never changes anything
+// in Microsoft 365, and creates no jobs: the app shows a preview first and the director confirms.
 //
-// Action: scan_folders { drive_id, folder_id, next } -> one page of folders, and where to carry on from
+// Actions:
+//   scan_folders { drive_id, folder_id, next } -> one page of folders, and where to carry on from
+//   look_inside  { folders: [{ id, driveId }] } -> for up to 12 job folders, the names and dates of
+//                what is in each one and in its sub-folders, so the job's details can be worked out
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
@@ -59,6 +62,40 @@ async function getCaller(req: Request) {
   return u
 }
 
+// ---- looking inside job folders ----
+const SAFE_ID = /^[A-Za-z0-9!_.\-%]{1,200}$/
+const INSIDE_SELECT = 'id,name,folder,file,lastModifiedDateTime,fileSystemInfo,lastModifiedBy,createdBy'
+const MAX_LOOK = 12       // job folders per call
+const MAX_SUBFOLDERS = 6  // sub-folders read in each job folder
+const MAX_ITEMS = 250     // names kept per job folder
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+// Up to 20 Microsoft Graph reads in one request. Returns a Map of request id -> { status, body },
+// or { busy: seconds } when Microsoft asks for a pause.
+async function graphBatch(token: string, requests: { id: string, url: string }[]) {
+  const res = await fetch(`${GRAPH}/$batch`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requests: requests.map(r => ({ id: r.id, method: 'GET', url: r.url })) }),
+  })
+  if (res.status === 429 || res.status === 503) return { busy: Math.min(60, Number(res.headers.get('Retry-After')) || 10) }
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data?.error?.message || 'Microsoft 365 did not answer.')
+  const out = new Map<string, { status: number, body: any }>()
+  for (const r of data.responses || []) out.set(String(r.id), { status: Number(r.status), body: r.body })
+  return { out }
+}
+const childrenUrl = (driveId: string, itemId: string) =>
+  `${driveId ? `/drives/${encodeURIComponent(driveId)}` : '/me/drive'}/items/${encodeURIComponent(itemId)}/children?$top=200&$select=${INSIDE_SELECT}`
+// One thing in a folder, cut down to what the app needs: its name, its date and who saved it
+const slim = (i: any, inFolder?: string) => ({
+  name: String(i?.name || '').slice(0, 160),
+  folder: !!i?.folder,
+  modified: i?.fileSystemInfo?.lastModifiedDateTime || i?.lastModifiedDateTime || null,
+  by: i?.lastModifiedBy?.user?.displayName || i?.createdBy?.user?.displayName || null,
+  ...(inFolder ? { in: inFolder.slice(0, 80) } : {}),
+})
+
 function cleanPath(parentPath?: string | null, name?: string | null) {
   const base = (parentPath || '').replace(/^\/drives\/[^/]+\/root:?/, '').replace(/^\/drive\/root:?/, '')
   return decodeURIComponent([base.replace(/^\//, ''), name || ''].filter(Boolean).join('/'))
@@ -87,7 +124,7 @@ Deno.serve(async (req) => {
       } else {
         const drive = body.drive_id ? `/drives/${encodeURIComponent(String(body.drive_id))}` : '/me/drive'
         const where = body.folder_id ? `${drive}/items/${encodeURIComponent(String(body.folder_id))}/children` : `${drive}/root/children`
-        url = `${GRAPH}${where}?$top=200&$select=id,name,folder,webUrl,parentReference,createdDateTime,lastModifiedDateTime`
+        url = `${GRAPH}${where}?$top=200&$select=id,name,folder,webUrl,parentReference,createdDateTime,lastModifiedDateTime,fileSystemInfo,createdBy`
       }
       const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
       const data = await res.json().catch(() => ({}))
@@ -96,9 +133,52 @@ Deno.serve(async (req) => {
       const folders = (data.value || []).filter((i: any) => !!i.folder).map((i: any) => ({
         id: i.id, name: i.name, childCount: i.folder?.childCount ?? null, webUrl: i.webUrl ?? null,
         driveId: i.parentReference?.driveId ?? null, path: cleanPath(i.parentReference?.path, i.name),
-        created: i.createdDateTime ?? null, modified: i.lastModifiedDateTime ?? null,
+        created: i.createdDateTime ?? null, modified: i.fileSystemInfo?.lastModifiedDateTime ?? i.lastModifiedDateTime ?? null,
+        by: i.createdBy?.user?.displayName ?? null,
       }))
       return json({ success: true, folders, next: data['@odata.nextLink'] || null })
+    }
+
+    if (action === 'look_inside') {
+      const token = await getValidToken(caller.company_id)
+      if (!token) return json({ success: false, connected: false, error: 'Microsoft 365 is not connected.' })
+      const asked = (Array.isArray(body.folders) ? body.folders : []).slice(0, MAX_LOOK)
+        .map((f: any) => ({ id: String(f?.id || ''), driveId: String(f?.driveId || '') }))
+        .filter((f: any) => SAFE_ID.test(f.id) && (!f.driveId || SAFE_ID.test(f.driveId)))
+      if (!asked.length) return json({ success: true, inside: {}, later: [] })
+
+      const inside: Record<string, any> = {}
+      const later: string[] = []
+
+      // 1. What is in each job folder
+      const first: any = await graphBatch(token, asked.map((f: any, n: number) => ({ id: String(n), url: childrenUrl(f.driveId, f.id) })))
+      if ('busy' in first) return json({ success: true, inside: {}, later: asked.map((f: any) => f.id), wait: first.busy })
+      const subs: { job: string, driveId: string, id: string, name: string }[] = []
+      asked.forEach((f: any, n: number) => {
+        const r = first.out.get(String(n))
+        if (!r || r.status === 429 || r.status >= 500) { later.push(f.id); return }
+        if (r.status !== 200) { inside[f.id] = { missing: true, items: [] }; return }
+        const kids = Array.isArray(r.body?.value) ? r.body.value : []
+        inside[f.id] = { items: kids.slice(0, MAX_ITEMS).map((k: any) => slim(k)) }
+        for (const k of kids.filter((k: any) => !!k.folder && SAFE_ID.test(String(k.id || ''))).slice(0, MAX_SUBFOLDERS)) {
+          subs.push({ job: f.id, driveId: f.driveId, id: String(k.id), name: String(k.name || '') })
+        }
+      })
+
+      // 2. One level down: firms keep the real documents in sub-folders ("Council", "Reports")
+      for (let at = 0; at < subs.length; at += 20) {
+        const lot = subs.slice(at, at + 20)
+        let res: any = await graphBatch(token, lot.map((s, n) => ({ id: String(n), url: childrenUrl(s.driveId, s.id) })))
+        if ('busy' in res) { await wait(Math.min(res.busy, 8) * 1000); res = await graphBatch(token, lot.map((s, n) => ({ id: String(n), url: childrenUrl(s.driveId, s.id) }))) }
+        if ('busy' in res) break // what has been read so far is still returned
+        lot.forEach((s, n) => {
+          const r = res.out.get(String(n))
+          if (!r || r.status !== 200 || !inside[s.job]) return
+          const room = MAX_ITEMS - inside[s.job].items.length
+          if (room > 0) inside[s.job].items.push(...(Array.isArray(r.body?.value) ? r.body.value : []).slice(0, room).map((k: any) => slim(k, s.name)))
+        })
+      }
+      return json({ success: true, inside, later })
     }
 
     return json({ success: false, error: 'Unknown action' }, 400)

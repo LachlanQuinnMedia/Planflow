@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { COUNCILS } from './councils'
 import { notify } from './notify'
 import { supabase, openDocument } from './supabase'
 import { buildFromTemplate, downloadBlob } from './templateFiller'
@@ -22,21 +23,6 @@ function safeFileName(name) {
   return String(name).replace(/[^\w.\-() ]+/g, '_').replace(/\s+/g, ' ').trim()
 }
 
-const COUNCILS = [
-  'Balina Shire Council', 'Banana Shire Council', 'Brisbane City Council',
-  'Bundaberg Regional Council', 'Cairns Regional Council', 'Cassowary Coast Regional Council',
-  'Charters Towers Regional Council', 'City of Gold Coast', 'City of Moreton Bay',
-  'Cloncurry Shire Council', 'Fraser Coast Regional Council', 'Gladstone Regional Council',
-  'Gympie Regional Council', 'Ipswich City Council', 'Issac Regional Council',
-  'Laidley Shire Council', 'Livingstone Shire Council', 'Lockyer Valley Regional Council',
-  'Logan City Council', 'Mackay Regional Council', 'Maranoa Regional Council',
-  'Noosa Shire Council', 'Port of Brisbane', 'QDC Codes', 'Redland City Council',
-  'Rockhampton Regional Council', 'Scenic Rim Regional Council', 'Somerset Regional Council',
-  'South Burnett Regional Council', 'South Pine Sports Complex Development Code',
-  'Southern Downs Regional Council', 'Sunshine Coast Regional Council',
-  'Tablelands Regional Council', 'The Mill at Moreton Bay', 'Toowoomba Regional Council',
-  'Townsville City Council', 'Western Downs Regional Council', 'Whitsunday Regional Council', 'Other',
-]
 
 
 const initialStageData = {

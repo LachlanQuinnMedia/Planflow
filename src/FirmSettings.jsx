@@ -4,6 +4,8 @@
 import { useState, useEffect } from 'react'
 import { useFirm, saveFirm, DEFAULT_STAGES } from './firm'
 import { callFunction } from './supabase'
+import { highestJobNumber, jobNumberStart, formatJobNumber, jobNumberFormat, JOB_NUMBER_FORMATS } from './newJobHelp'
+import { fetchJobCodes } from './jobsQuery'
 import { notify } from './notify'
 
 const MAX_STAGES = 8
@@ -26,6 +28,19 @@ export default function FirmSettings({ currentUser, onNavigate }) {
   const [digestBusy, setDigestBusy] = useState('')
   const [weeklyPending, setWeeklyPending] = useState(null)
   const isDirector = currentUser?.role === 'director'
+  // Job numbers: the highest number QPlan already holds this year
+  const thisYear = new Date().getFullYear()
+  const [jobCodes, setJobCodes] = useState([])
+  const [numberDraft, setNumberDraft] = useState('')
+  const [numberBusy, setNumberBusy] = useState(false)
+  useEffect(() => {
+    if (!isDirector) return
+    let cancelled = false
+    fetchJobCodes().then(codes => { if (!cancelled) setJobCodes(codes) }, () => {})
+    return () => { cancelled = true }
+  }, [isDirector])
+  const numberFormat = jobNumberFormat(firm.setup, jobCodes)
+  const highest = highestJobNumber(jobCodes, thisYear, numberFormat)
   useEffect(() => {
     if (!isDirector) return
     let cancelled = false
@@ -78,6 +93,28 @@ export default function FirmSettings({ currentUser, onNavigate }) {
     }
     setSaving(false)
   }
+
+  // Job numbers: where this year's numbering carries on from
+  const saveJobNumbers = async (change) => {
+    setNumberBusy(true)
+    try {
+      await saveFirm(currentUser.company_id, { setup: { ...firm.setup, job_numbers: { format: numberFormat, ...(firm.setup.job_numbers || {}), ...change } } }, currentUser.username)
+      await firm.reload(); setNumberDraft('')
+      const format = change.format || numberFormat
+      const top = highestJobNumber(jobCodes, thisYear, format)
+      const from = change.next || jobNumberStart(firm.setup, thisYear)
+      notify.success(`Saved. The next new job will be ${formatJobNumber(thisYear, Math.max(from, top + 1), format)}.`)
+    } catch (e) { notify.error('Could not save: ' + e.message) }
+    setNumberBusy(false)
+  }
+  const saveJobNumber = () => {
+    const next = Math.floor(Number(String(numberDraft).replace(/[^0-9]/g, '')))
+    if (!next || next < 1 || next > 9999) { notify.error('Type the number the next job should get, such as 45.'); return }
+    saveJobNumbers({ year: thisYear, next })
+  }
+  const startFrom = jobNumberStart(firm.setup, thisYear)
+  const nextNumber = formatJobNumber(thisYear, Math.max(highest + 1, startFrom), numberFormat)
+  const yearPart = numberFormat === 'YYNNN' ? String(thisYear).slice(2) : `${thisYear}-`
 
   const weeklyOn = firm.setup.weekly_email === true
   const setWeekly = async (on) => {
@@ -177,6 +214,33 @@ export default function FirmSettings({ currentUser, onNavigate }) {
           {saved && !dirty && <span className="text-xs text-emerald-700">✓ Saved. Everyone at the firm sees it the next time they open a job.</span>}
           {dirty && <span className="text-xs text-amber-600">Not saved yet</span>}
         </div>
+      </div>
+
+      <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4" data-testid="job-numbers-card">
+        <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1">Job numbers</div>
+        <div className="text-sm">The next new job will be <span className="font-mono font-semibold" data-testid="next-job-number">{nextNumber}</span>.</div>
+        <div className="text-xs text-gray-500 mt-1">
+          Numbers run in order and start again at 001 each January.
+          {highest > 0 ? ` The highest job in QPlan this year is ${formatJobNumber(thisYear, highest, numberFormat)}.` : ' QPlan has no jobs numbered this way for this year yet.'}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3" role="radiogroup" aria-label="How job numbers look">
+          <span className="text-xs text-gray-600">They look like</span>
+          {JOB_NUMBER_FORMATS.map(f => (
+            <label key={f.id} className="flex items-center gap-1.5 text-sm cursor-pointer" title={f.say}>
+              <input type="radio" name="job-number-format" data-testid={`job-format-${f.id}`} checked={numberFormat === f.id} disabled={numberBusy} onChange={() => saveJobNumbers({ format: f.id })} />
+              <span className="font-mono">{f.example(thisYear)}</span>
+            </label>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 mt-3">
+          <label htmlFor="job-number-next" className="text-xs text-gray-600">If you are part way through the year, carry on from</label>
+          <span className="text-sm font-mono text-gray-500">{yearPart}</span>
+          <input id="job-number-next" data-testid="job-number-input" inputMode="numeric" value={numberDraft} onChange={e => setNumberDraft(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') saveJobNumber() }} placeholder={String(Math.max(highest + 1, startFrom)).padStart(3, '0')}
+            className="w-24 px-3 py-1.5 text-sm font-mono border border-gray-200 rounded-lg focus:outline-none focus:border-emerald-400" />
+          <button onClick={saveJobNumber} disabled={numberBusy || !numberDraft.trim()} data-testid="job-number-save" className="px-3 py-1.5 text-xs bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 font-medium">{numberBusy ? 'Saving...' : 'Save'}</button>
+        </div>
+        {startFrom > 0 && startFrom <= highest && <div className="text-xs text-gray-500 mt-2">You asked to carry on from {formatJobNumber(thisYear, startFrom, numberFormat)}. QPlan has passed that, so it carries on from its own highest job.</div>}
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4" data-testid="digest-card">

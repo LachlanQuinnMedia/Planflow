@@ -323,8 +323,8 @@ export function staffTour({ firstName, isPhone, hasJobs, stagesTab }) {
       id: 'xero', page: 'xero', chapter: 'Your tools', targets: ['xero-main'], maxHeight: 260,
       title: 'Xero: invoices',
       body: [
-        'When the firm\'s Xero is connected, its invoices show here.',
-        'An invoice can be built from the time logged on a job. Check with a director before sending one.',
+        'When the firm\'s Xero is connected, its invoices and their status show here.',
+        'Directors build invoices from the time logged on a job and send them to Xero. Keep your time up to date and the invoice is right.',
       ],
     },
     templatesCard(isPhone, false),

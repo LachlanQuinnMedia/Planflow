@@ -161,4 +161,114 @@ importState.folders = {
   console.log('3 staff cannot import; no Microsoft 365 leaves the file route open', s.errors); assert.deepEqual(s.errors, [])
   await s.browser.close(); Object.assign(ME, me)
 }
+
+// ---------- 4. Folders named the way HPC names them, with details worked out from inside each folder
+{
+  const hpc = (id, name, created = '2026-06-22T01:00:00Z') => ({ id, name, childCount: 6, webUrl: `https://example.sharepoint.com/cp/${id}`, driveId: 'd1', path: `Current Projects/${name}`, created, modified: created })
+  importState.folders['f-hpc'] = [
+    hpc('h1', 'Isaacs_Kootingal 26454'), hpc('h2', 'Goris_Poinsettia ROL 25415', '2025-08-21T01:00:00Z'), hpc('h3', 'Terra Homes-Wembley 22176', '2025-11-17T01:00:00Z'),
+    hpc('h4', 'Debret_Fleming 23096 (No.47)', '2023-03-02T01:00:00Z'), hpc('h5', 'Charter Hall'), hpc('h6', 'Peng_Due diligence 24176', '2024-05-03T01:00:00Z'),
+  ]
+  const recent = new Date(Date.now() - 20 * 86400000).toISOString()
+  importState.inside = {
+    h1: [{ name: '03 Council', folder: true }, { name: 'GCCC Decision Notice MCU.pdf', modified: recent, by: 'Todd Grubb', in: '03 Council' }, { name: 'Lodgement package.pdf', modified: '2026-06-25T01:00:00Z', by: 'Todd Grubb', in: '03 Council' }, { name: 'Planning Report Dual Occupancy Lot 12 SP304455.docx', modified: '2026-06-20T01:00:00Z', by: 'todd grubb' }],
+    h3: [{ name: 'Fee proposal.docx', modified: '2022-04-11T01:00:00Z', by: 'Somebody Else' }],
+  }
+  importState.looks = []; importState.busyOnce = true
+  const { browser, page, errors } = await open('/')
+  await page.waitForSelector('[data-tour=dash-stats]'); await goImport(page)
+  await page.getByRole('button', { name: /Choose another folder|Choose the folder/ }).click()
+  await page.waitForSelector('text=Which folder holds your job folders?')
+  // the picker lists the firm's folders: stand in for choosing "Current Projects"
+  await page.evaluate(() => { window.__pick = true })
+  await browser.close()
+  // Reading that folder directly (the picker itself is covered by its own tests)
+  const keep = { ...msState.jobsFolder }; Object.assign(msState.jobsFolder, { folderId: 'f-hpc', name: 'Current Projects', path: 'Intranet / Current Projects' })
+  const b = await open('/'); const p = b.page
+  await p.waitForSelector('[data-tour=dash-stats]'); await goImport(p)
+  await p.getByRole('button', { name: 'Read "Current Projects"' }).click()
+  await p.waitForSelector('[data-testid=import-preview]', { timeout: 20000 })
+  assert.ok(importState.looks.length >= 2, 'looked inside the folders, and asked again after Microsoft said to wait')
+  assert.ok(importState.looks.every(l => l.length <= 10), 'a few folders at a time')
+  const text = await bodyText(p)
+  assert.ok(/Ready to import/.test(text) && text.includes('QPlan worked out more for you'), text.slice(0, 400))
+  const row = (code) => p.locator('[data-testid=import-row]', { has: p.locator(`input[aria-label="Job number"][value="${code}"]`) })
+  const val = (r, field) => r.locator(`[data-field=${field}]`).inputValue()
+  const one = row('26454')
+  assert.equal(await one.locator('input[aria-label=Client]').inputValue(), 'Isaacs'); assert.equal(await one.locator('input[aria-label=Address]').inputValue(), 'Kootingal')
+  assert.equal(await val(one, 'council'), 'City of Gold Coast'); assert.equal(await val(one, 'app_type'), 'MCU'); assert.equal(await val(one, 'lot_reference'), 'Lot 12 SP304455')
+  assert.equal(await val(one, 'proposed_use'), 'Dual occupancy'); assert.equal(await val(one, 'planner'), 'Todd Grubb')
+  assert.ok((await one.locator('[data-field=council]').getAttribute('class')).includes('amber'), 'what QPlan worked out is marked')
+  assert.ok((await one.innerText()).includes('decision notice'))
+  const two = row('25415'); assert.equal(await two.locator('input[aria-label=Address]').inputValue(), 'Poinsettia'); assert.equal(await val(two, 'app_type'), 'ROL')
+  const three = row('22176'); assert.equal(await three.locator('input[aria-label=Client]').inputValue(), 'Terra Homes'); assert.equal(await three.locator('input[aria-label=Address]').inputValue(), 'Wembley')
+  assert.ok((await three.innerText()).includes('Opened 2022') && (await three.innerText()).includes('est.'), 'a folder dated the day the files were moved gets the year of its job number')
+  assert.equal(await row('23096').locator('input[aria-label=Address]').inputValue(), 'Fleming (No.47)')
+  assert.equal(await val(row('24176'), 'proposed_use'), 'Due diligence')
+  // a detail changed by hand is no longer marked as a guess
+  await one.locator('[data-field=council]').selectOption('Logan City Council')
+  assert.ok(!(await one.locator('[data-field=council]').getAttribute('class')).includes('amber'))
+  // one folder was worked on this month: it can come in as a current job while the rest are past jobs
+  await p.getByTestId('import-recent-active').check()
+  assert.equal((await p.getByTestId('import-go').innerText()).trim(), 'Import 5 jobs') // "Charter Hall" has no number
+  await p.getByTestId('import-go').click(); await p.waitForSelector('[data-testid=import-done]', { timeout: 20000 })
+  const j = db.jobs.find(x => x.code === '26454'), t = db.jobs.find(x => x.code === '22176'), g = db.jobs.find(x => x.code === '25415')
+  assert.equal(j.council, 'Logan City Council'); assert.equal(j.app_type, 'MCU'); assert.equal(j.lot_reference, 'Lot 12 SP304455'); assert.equal(j.planner, 'Todd Grubb'); assert.deepEqual(j.planners, ['Todd Grubb'])
+  assert.equal(j.lodgement_date, '2026-06-25'); assert.equal(j.status, 'Active'); assert.equal(g.status, 'Complete'); assert.equal(j.name, 'Isaacs - Kootingal 26454')
+  assert.ok(j.job_history[0].text.includes('QPlan worked out the') && j.job_history[0].text.includes('application type') && !j.job_history[0].text.includes('council'), 'the history says what was worked out, not what was set by hand: ' + j.job_history[0].text)
+  assert.ok(t.created_at.startsWith('2022-'), 'date opened follows the job number: ' + t.created_at); assert.equal(t.client_company, 'Terra Homes')
+  console.log('4 HPC-style folders: number, client, address, council, type, lot, use, planner, dates worked out and marked', b.errors); assert.deepEqual(b.errors, []); assert.deepEqual(errors, [])
+  await b.browser.close(); Object.assign(msState.jobsFolder, keep)
+}
+
+// ---------- 5. Jobs imported before QPlan could do this: read their folders again and fill them in
+{
+  const old = (n, folder, extra = {}) => ({ id: `old-${n}`, company_id: COMPANY, code: `OLD-${String(n).padStart(4, '0')}`, status: 'Active', import_batch_id: 'b-old', imported_at: '2026-12-01T03:48:00Z',
+    onedrive_folder_id: `o${n}`, onedrive_drive_id: 'd1', onedrive_folder_name: folder, created_at: '2025-11-17T01:00:00Z', planners: [], job_history: [{ text: 'Imported from its job folder', time: '2026-12-01T03:48:00Z' }], ...extra })
+  db.jobs.push(
+    old(1, 'Henry_Centenary 24340', { client_type: 'individual', client_last_name: 'Henry', address: 'Centenary 24340', name: 'Henry - Centenary 24340 OLD-0001', created_at: '2024-07-18T01:00:00Z' }),
+    old(2, 'Whittle_Volante 20046', { client_type: 'individual', client_last_name: 'Whittle', address: 'Volante 20046', name: 'Whittle - Volante 20046 OLD-0002' }),
+    old(3, 'Microsoft Teams Chat Files', { client_type: 'company', client_company: 'Microsoft Teams Chat Files', address: null, name: 'Microsoft Teams Chat Files OLD-0003' }),
+    old(4, 'Lantrak_Linkfield 25122', { client_type: 'company', client_company: 'Lantrak Pty Ltd', address: '12 Linkfield Road, Bald Hills', council: 'City of Moreton Bay', name: 'Renamed by hand' }),
+    old(5, 'Charter Hall', { client_type: 'company', client_company: 'Charter Hall', address: null, name: 'Charter Hall OLD-0005' }),
+  )
+  db.time_logs.push({ id: 't-old', job_id: 'old-1', job_code: 'OLD-0001', planner: 'Todd Grubb', task: 'Advice', hours: 1, duration_seconds: 3600, rate: 180, log_date: '2026-12-01', created_at: '2026-12-01T04:00:00Z' },
+    { id: 't-stray', job_id: 'old-5', job_code: 'OLD-0005', planner: 'Todd Grubb', task: 'Admin', hours: 1, duration_seconds: 3600, rate: 180, log_date: '2026-12-01', created_at: '2026-12-01T04:00:00Z' })
+  const recent = new Date(Date.now() - 10 * 86400000).toISOString()
+  importState.inside = {
+    o1: [{ name: 'Council', folder: true }, { name: 'BCC Information Request.pdf', modified: recent, by: 'Clare Harvey', in: 'Council' }, { name: 'ROL proposal plan 1 into 3 lots.pdf', modified: '2024-08-01T01:00:00Z', by: 'Clare Harvey' }],
+    o2: [{ name: 'Council', folder: true }, { name: 'Decision Notice.pdf', modified: '2020-09-01T01:00:00Z', by: 'Nobody Here', in: 'Council' }, { name: 'DA Form 1.pdf', modified: '2020-03-05T01:00:00Z', by: 'Nobody Here' }],
+    o4: [{ name: 'OPW drawings.pdf', modified: recent, by: 'Todd Grubb' }],
+  }
+  importState.looks = []; importState.busyOnce = false
+  const { browser, page, errors } = await open('/')
+  const dialogs = []; page.on('dialog', d => { dialogs.push(d.message()); d.accept() })
+  await page.waitForSelector('[data-tour=dash-stats]'); await goImport(page)
+  await page.waitForSelector('[data-testid=import-refill-card]')
+  const from = calls.length
+  await page.getByTestId('import-refill-start').click()
+  await page.waitForSelector('[data-testid=import-refill]', { timeout: 30000 })
+  assert.equal(calls.slice(from).filter(c => c.method === 'PATCH' && c.path.startsWith('/rest/v1/jobs')).length, 0, 'nothing is saved before the director says so')
+  const review = await bodyText(page)
+  assert.ok(review.includes('Folders with no job number') && review.includes('Microsoft Teams Chat Files') && review.includes('Charter Hall'), review.slice(0, 500))
+  assert.ok(review.includes('24340') && review.includes('20046'))
+  await page.getByTestId('refill-complete').check(); await page.getByTestId('refill-strays').check()
+  await page.getByTestId('refill-go').click(); await page.waitForSelector('[data-testid=refill-done]', { timeout: 30000 })
+  const a = db.jobs.find(x => x.id === 'old-1'), w = db.jobs.find(x => x.id === 'old-2'), hand = db.jobs.find(x => x.id === 'old-4')
+  assert.equal(a.code, '24340'); assert.equal(a.address, 'Centenary'); assert.equal(a.name, 'Henry - Centenary 24340'); assert.equal(a.council, 'Brisbane City Council'); assert.equal(a.app_type, 'ROL')
+  assert.equal(a.proposed_use, 'Subdivision (1 into 3 lots)'); assert.equal(a.planner, 'Clare Harvey'); assert.equal(a.status, 'Active', 'worked on this month: stays a current job')
+  assert.ok(a.job_history[0].text.includes('it was OLD-0001') && a.job_history.length === 2, 'the history says what changed and keeps what was there')
+  assert.equal(db.time_logs.find(l => l.id === 't-old').job_code, '24340', 'time already logged follows the job to its new number')
+  assert.equal(w.code, '20046'); assert.equal(w.address, 'Volante'); assert.ok(w.created_at.startsWith('2020-'), 'opened in the year of its number: ' + w.created_at)
+  assert.equal(w.status, 'Complete', 'nothing saved in its folder for years: marked Complete when the director ticked that'); assert.equal(w.planner ?? null, null, 'someone who is not at the firm is not made the planner')
+  // what a person already set is left alone: only the blanks are filled
+  assert.equal(hand.code, '25122'); assert.equal(hand.address, '12 Linkfield Road, Bald Hills'); assert.equal(hand.council, 'City of Moreton Bay'); assert.equal(hand.client_company, 'Lantrak Pty Ltd'); assert.equal(hand.name, 'Renamed by hand'); assert.equal(hand.app_type, 'OW')
+  assert.ok(!db.jobs.some(x => x.id === 'old-3'), 'a folder that is not a job is taken out'); assert.ok(db.jobs.some(x => x.id === 'old-5'), '...unless someone has logged time on it')
+  const summary = db.firm_settings.find(f => f.company_id === COMPANY).setup.import_summary
+  assert.ok(summary && summary.jobs >= 5 && summary.looked >= 3, 'what was found is kept with the firm settings: ' + JSON.stringify(summary))
+  assert.deepEqual(dialogs, [])
+  console.log('5 jobs already imported are filled in: only blanks, numbers untangled, stale jobs completed, stray folders removed', errors); assert.deepEqual(errors, [])
+  await browser.close()
+  db.jobs = db.jobs.filter(x => !String(x.id).startsWith('old-')); db.time_logs = db.time_logs.filter(l => !['t-old', 't-stray'].includes(l.id))
+}
 console.log('IMPORT TESTS PASSED')

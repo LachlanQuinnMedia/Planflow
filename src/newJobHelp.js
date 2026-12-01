@@ -96,3 +96,45 @@ export function lastCouncil(userId) {
 export function rememberCouncil(userId, council) {
   try { if (userId && council) localStorage.setItem(lastCouncilKey(userId), council) } catch { /* storage unavailable */ }
 }
+
+// ---- job numbers ----
+// Two ways firms number jobs, both starting again each January:
+//   YYYY-NNN   2026-001, 2026-002 ...
+//   YYNNN      26001, 26002 ...      (two-digit year, then the number)
+// A firm picks one in Firm settings > Job numbers, and can say where this year's numbering
+// carries on from. Kept as firm_settings.setup.job_numbers = { format, year, next }.
+// Until a firm picks, QPlan goes by how most of its jobs are already numbered.
+export const JOB_NUMBER_FORMATS = [
+  { id: 'YYYY-NNN', example: (year) => `${year}-001`, say: 'the year, a dash, then the number' },
+  { id: 'YYNNN', example: (year) => `${String(year).slice(2)}001`, say: 'the last two digits of the year, then the number' },
+]
+const serialIn = (code, year, format) => {
+  const c = String(code || '').trim()
+  const m = format === 'YYNNN' ? c.match(/^(\d{2})(\d{3,4})$/) : c.match(/^(\d{4})-(\d+)$/)
+  if (!m) return null
+  return Number(m[1]) === (format === 'YYNNN' ? year % 100 : year) ? Number(m[2]) : null
+}
+export function jobNumberFormat(setup, codes = []) {
+  const chosen = setup?.job_numbers?.format
+  if (JOB_NUMBER_FORMATS.some(f => f.id === chosen)) return chosen
+  let short = 0, long = 0
+  for (const code of codes) { const c = String(code || '').trim(); if (/^\d{2}\d{3,4}$/.test(c)) short++; else if (/^\d{4}-\d+$/.test(c)) long++ }
+  return short > long ? 'YYNNN' : 'YYYY-NNN'
+}
+export function highestJobNumber(codes, year, format = 'YYYY-NNN') {
+  let max = 0
+  for (const code of codes || []) { const n = serialIn(code, year, format); if (n !== null && n > max) max = n }
+  return max
+}
+export function jobNumberStart(setup, year) {
+  const start = setup?.job_numbers
+  const next = Math.floor(Number(start?.next))
+  return start && Number(start.year) === year && next >= 1 ? next : 0
+}
+export const formatJobNumber = (year, n, format = 'YYYY-NNN') =>
+  (format === 'YYNNN' ? String(year).slice(2) : `${year}-`) + String(n).padStart(3, '0')
+// The next number is whichever is higher: one after the highest job this year, or the firm's own starting number
+export function nextJobNumber(codes, setup, year = new Date().getFullYear()) {
+  const format = jobNumberFormat(setup, codes)
+  return formatJobNumber(year, Math.max(highestJobNumber(codes, year, format) + 1, jobNumberStart(setup, year)), format)
+}

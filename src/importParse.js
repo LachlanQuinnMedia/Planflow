@@ -37,7 +37,10 @@ const NUM_START = [
   /^[[(#]?\s*([a-z]{1,5}\s?[-_.]?\s?\d{2,6}(?:[-_./]\d{1,4})?[a-z]?)\b/i,
   /^[[(#]?\s*(\d{3,7}[a-z]?)\b(?!\s+[a-z]+\s+(?:street|st|road|rd|avenue|ave|drive|dr|court|ct)\b)/i,
 ]
-const NUM_END = /[\s\-–_,(]+[[(#]?((?:19|20)\d{2}[-_./]\d{1,4}[a-z]?|[a-z]{1,5}[-_.]?\d{3,6}|\d{2}[-_./]\d{2,4})[\])]?\s*$/i
+// A bare number on the end counts when it has five or six digits ("Smith_Kootingal 26454"): four would be a postcode
+const NUM_END = /[\s\-–_,(]+[[(#]?((?:19|20)\d{2}[-_./]\d{1,4}[a-z]?|[a-z]{1,5}[-_.]?\d{3,6}|\d{2}[-_./]\d{2,4}|\d{5,6})[\])]?\s*$/i
+// ...or sits near the end with a note after it: "Debret_Fleming 23096 (No.47)", "Findasite_Dunlin 26592 - 124"
+const NUM_NEAR_END = /(^|[\s\-–_,(])(\d{5,6})(?=\s*(?:\([^)]*\)|[-–]\s*[\w.]{1,12})\s*$)/
 
 const tidyCode = (code) => squash(code).replace(/\s*([-_./])\s*/g, '$1').toUpperCase()
 
@@ -61,6 +64,15 @@ export function parseFolderName(raw) {
     const m = rest.match(NUM_END)
     if (m) { code = tidyCode(m[1]); rest = rest.slice(0, m.index) }
   }
+  let note = ''
+  if (!code) {
+    const m = rest.match(NUM_NEAR_END)
+    if (m) {
+      code = m[2]
+      note = squash(rest.slice(m.index + m[0].length).replace(/^[\s\-–(]+|[\s)]+$/g, ''))
+      rest = rest.slice(0, m.index)
+    }
+  }
   rest = rest.replace(/^[\s\])\-–:.,]+|[\s([\-–:.,]+$/g, '')
 
   // Split what is left into a client and an address
@@ -77,9 +89,15 @@ export function parseFolderName(raw) {
     if (/^(lot|unit|shop|suite|level)\s*\d/i.test(rest)) address = rest
     else if (looksLikeAddress(rest) && !(m && m[1] && !/\d/.test(m[1]) && looksLikeAddress(m[2]))) address = rest
     else if (m && m[1] && looksLikeAddress(m[2])) { client = squash(m[1]); address = squash(m[2]) }
-    else client = rest
+    else {
+      // "Terra Homes-Wembley": one dash with no spaces round it, in a firm that names folders client then street
+      const tight = rest.match(/^([^-–]*[a-z)][^-–]*)[-–]([a-z][^-–]*)$/i)
+      if (tight && code) { client = squash(tight[1]); address = squash(tight[2]) }
+      else client = rest
+    }
   }
-  return { code, client: squash(client), address: squash(address), sure: !!code && !!(client || address) }
+  if (note) address = address ? `${address} (${note})` : address
+  return { code, client: squash(client), address: squash(address), note, sure: !!code && !!(client || address) }
 }
 
 // Are these folders really year folders ("2021", "2022 Jobs") with the jobs one level down?
@@ -198,6 +216,14 @@ export function draftFromRow(row, map) {
   }
 }
 
+// What the importer worked out for itself, said in the job's history so it can be checked
+const WORKED_OUT = { council: 'council', app_type: 'application type', assessment_level: 'level of assessment', proposed_use: 'proposed use', lot_reference: 'lot', planner: 'planner', lodgement_date: 'lodgement date' }
+function workedOut(draft) {
+  const what = (Array.isArray(draft.guessed) ? draft.guessed : []).map(k => WORKED_OUT[k]).filter(Boolean)
+  if (draft.createdGuessed) what.push('date opened')
+  return what.length ? `. QPlan worked out the ${what.join(', ')}. Worth a check.` : ''
+}
+
 // A draft (from a folder or a spreadsheet row) as the row QPlan saves
 export function jobFromDraft(draft, { companyId, batchId, status, source, username, now = new Date() }) {
   const who = draft.contact ? { client_type: 'company', client_company: draft.client, ...(({ client_first_name, client_last_name }) => ({ client_first_name, client_last_name }))(splitClient(draft.contact)) } : splitClient(draft.client)
@@ -210,8 +236,9 @@ export function jobFromDraft(draft, { companyId, batchId, status, source, userna
     status: draft.statusText ? readStatus(draft.statusText, status) : status,
     lodgement_date: draft.lodgement_date || null, notes: draft.notes || null,
     import_batch_id: batchId, imported_at: now.toISOString(),
-    job_history: [{ text: source === 'folders' ? 'Imported from its job folder' : 'Imported from a file', time: now.toISOString() }],
+    job_history: [{ text: (source === 'folders' ? 'Imported from its job folder' : 'Imported from a file') + workedOut(draft), time: now.toISOString() }],
   }
+  if (draft.assessment_level) job.assessment_level = draft.assessment_level
   const created = draft.created ? new Date(draft.created.length === 10 ? `${draft.created}T02:00:00Z` : draft.created) : null
   if (created && !isNaN(created) && created < now) job.created_at = created.toISOString()
   if (draft.folder) {

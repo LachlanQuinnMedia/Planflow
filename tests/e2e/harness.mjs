@@ -18,7 +18,7 @@ export const platformState = { firms: [], switched: [] }
 // The Monday email (the weekly-digest function)
 export const digestState = { items: [], recipients: ['murray@hpc.example', 'lq@example.com'], from: 'QPlan <onboarding@resend.dev>', testFails: '', calls: [] }
 // The firm's job folders in Microsoft 365, by parent folder id (the job-import function)
-export const importState = { folders: {}, pageSize: 200, calls: [] }
+export const importState = { folders: {}, pageSize: 200, calls: [], inside: {}, looks: [], busyOnce: false }
 const ME = { id: 'u-quinn', username: 'Lachlan Quinn', role: 'director', company_id: COMPANY, company_code: '0000', companyName: 'HPC Planning' }
 
 export const db = {
@@ -130,8 +130,11 @@ export async function installMocks(page) {
         if (!/^Bearer .+\..+\./.test(req.headers()['authorization'] || '')) return send({ error: 'Please sign in again.' }, 401)
         if (body.currentPassword !== authState.password) return send({ error: 'The current password is not right.' })
         authState.password = body.newPassword; (authState.changed = authState.changed || []).push(body.newPassword)
+        authState.mustChange = false // a new password clears the "choose a new one" mark
         return send({ success: true })
       }
+      // passwords from before the security upgrade have to be replaced once
+      if (action === 'password_status') return send({ success: true, mustChange: authState.mustChange === true })
       return send({ error: 'Unknown action' }, 400)
     }
     if (url.pathname === '/rest/v1/rpc/record_ms_admin_consent') {
@@ -181,6 +184,16 @@ export async function installMocks(page) {
       if (action === 'send_test') return send(digestState.testFails ? { success: false, to: 'lq@example.com', error: digestState.testFails } : { success: true, to: 'lq@example.com', dates: digestState.items.length })
       return send({ success: false, error: 'Unknown action' }, 400)
     }
+    if (url.pathname.startsWith('/functions/v1/job-import') && url.searchParams.get('action') === 'look_inside') {
+      // The names and dates of what is inside each job folder. Directors only, a few folders at a time.
+      if (ME.role !== 'director') return send({ success: false, error: 'Only a director can import jobs.' }, 403)
+      importState.looks.push((body.folders || []).map(f => f.id))
+      if ((body.folders || []).length > 12) return send({ success: false, error: 'Too many folders at once.' }, 400)
+      if (importState.busyOnce) { importState.busyOnce = false; return send({ success: true, inside: {}, later: body.folders.map(f => f.id), wait: 0.2 }) }
+      const inside = {}
+      for (const f of body.folders || []) inside[f.id] = { items: importState.inside[f.id] || (importState.insideFor ? importState.insideFor(f.id) : []) }
+      return send({ success: true, inside, later: [] })
+    }
     if (url.pathname.startsWith('/functions/v1/job-import')) {
       // Folders are handed out a page at a time, like Microsoft does
       const all = importState.folders[body.next ? body.next.split('#')[1] : (body.folder_id || 'root')] || []
@@ -194,6 +207,7 @@ export async function installMocks(page) {
     if (url.pathname.startsWith('/functions/v1/leads')) { authState.leads = authState.leads || []; if (!/@/.test(body.email || '')) return send({ error: 'Please enter a valid email address.' }); authState.leads.push(body); return send({ success: true }) }
     if (url.pathname.startsWith('/functions/v1/xero-auth')) {
       const action = url.searchParams.get('action')
+      if (['callback', 'disconnect', 'create_contact', 'create_invoice'].includes(action) && ME.role !== 'director') return send({ success: false, error: 'Only a director can do this in Xero.' }, 403)
       if (action === 'status') return send({ success: true, connected: true, tenant_name: 'Demo Company' })
       if (action === 'invoices') return send({ success: true, invoices: [] })
       if (action === 'contacts') return send({ success: true, contacts: [] })
@@ -275,10 +289,14 @@ export async function installMocks(page) {
     }
     if (method === 'PATCH') {
       const rows = filterRows(db[table], url.searchParams)
+      // job numbers stay unique within a firm
+      if (table === 'jobs' && body.code && db.jobs.some(j => j.code === body.code && !rows.includes(j) && rows.some(r => (r.company_id || null) === (j.company_id || null)))) return send({ code: '23505', message: 'duplicate key' }, 409)
       rows.forEach(r => Object.assign(r, body))
       return wantObject ? send(rows[0] || null) : send(rows)
     }
     if (method === 'DELETE') {
+      // Deleting a job is for directors (a database rule): for anyone else nothing matches
+      if (table === 'jobs' && ME.role !== 'director') { (authState.refusedDeletes = authState.refusedDeletes || []).push(url.search); return send([]) }
       const rows = filterRows(db[table], url.searchParams)
       db[table] = db[table].filter(r => !rows.includes(r))
       return send([])

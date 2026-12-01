@@ -1,0 +1,145 @@
+// What had to be true before a whole firm could use QPlan for every new job:
+// only directors delete jobs and touch Xero, job numbers carry on in the firm's own style,
+// and passwords from before the security upgrade are replaced.
+import { open, db, ME, calls, authState } from './harness.mjs'
+import assert from 'node:assert/strict'
+import { nextJobNumber, jobNumberFormat, highestJobNumber } from '../../src/newJobHelp.js'
+import { parseFolderName } from '../../src/importParse.js'
+import { enrichDraft, settleDates, refillPatch, codeYear, councilFromAddress, readLot, guessAppType, GUESS_COUNCILS } from '../../src/importGuess.js'
+import { COUNCILS } from '../../src/councils.js'
+
+const asStaff = () => Object.assign(ME, { role: 'employee', id: 'u-todd', username: 'Todd Grubb' })
+const asDirector = () => Object.assign(ME, { role: 'director', id: 'u-quinn', username: 'Lachlan Quinn' })
+const bodyText = (page) => page.evaluate(() => document.body.innerText)
+const year = new Date().getFullYear(), yy = String(year).slice(2)
+
+// ---------- 0. The working-out, on its own
+{
+  // job numbers, both styles
+  assert.equal(nextJobNumber(['2026-003', '2026-011', '2025-400'], {}, 2026), '2026-012')
+  assert.equal(nextJobNumber(['2026-003'], { job_numbers: { year: 2026, next: 45 } }, 2026), '2026-045')
+  assert.equal(nextJobNumber(['2026-090'], { job_numbers: { year: 2026, next: 45 } }, 2026), '2026-091', 'never goes back over a number already used')
+  assert.equal(nextJobNumber(['2026-090'], { job_numbers: { year: 2025, next: 45 } }, 2026), '2026-091', 'last year\'s starting number is not this year\'s')
+  assert.equal(nextJobNumber([], {}, 2027), '2027-001', 'starts again each January')
+  const hpc = ['26454', '26855', '25665', '21288', 'OLD-0003', '2026-001', '2026-003']
+  assert.equal(jobNumberFormat({}, hpc), 'YYNNN', 'goes by how most of the firm\'s jobs are numbered')
+  assert.equal(highestJobNumber(hpc, 2026, 'YYNNN'), 855)
+  assert.equal(nextJobNumber(hpc, {}, 2026), '26856'); assert.equal(nextJobNumber(hpc, {}, 2027), '27001')
+  assert.equal(nextJobNumber(hpc, { job_numbers: { format: 'YYYY-NNN' } }, 2026), '2026-004', 'the firm\'s own choice wins')
+  assert.equal(nextJobNumber(['2026-001'], { job_numbers: { format: 'YYNNN', year: 2026, next: 856 } }, 2026), '26856')
+  // folder names, as HPC writes them
+  const p = (n) => { const r = parseFolderName(n); return [r.code, r.client, r.address] }
+  assert.deepEqual(p('Isaacs_Kootingal 26454'), ['26454', 'Isaacs', 'Kootingal'])
+  assert.deepEqual(p('Hastings Deering - Industroplex (road crossing) 25509'), ['25509', 'Hastings Deering', 'Industroplex (road crossing)'])
+  assert.deepEqual(p('Terra Homes-Wembley 22176'), ['22176', 'Terra Homes', 'Wembley'])
+  assert.deepEqual(p('Debret_Fleming 23096 (No.47)'), ['23096', 'Debret', 'Fleming (No.47)'])
+  assert.deepEqual(p('Charter Hall'), ['', 'Charter Hall', ''])
+  assert.deepEqual(p('45 Ocean Parade, Southport 4215'), ['', '', '45 Ocean Parade, Southport 4215'], 'a postcode is not a job number')
+  assert.deepEqual(p('2023-041 Smith - 12 Example St, Southport'), ['2023-041', 'Smith', '12 Example St, Southport'])
+  // councils: only names QPlan knows, and never from a street that shares a suburb's name
+  for (const c of GUESS_COUNCILS) assert.ok(COUNCILS.includes(c), 'a council the guesses use is on QPlan\'s list: ' + c)
+  assert.equal(councilFromAddress('12 Bay Street, Southport QLD 4215'), 'City of Gold Coast')
+  assert.equal(councilFromAddress('5 Southport Avenue, Tamborine Mountain'), 'Scenic Rim Regional Council')
+  assert.equal(councilFromAddress('12 Labrador Street'), null); assert.equal(councilFromAddress('Kootingal'), null)
+  assert.equal(readLot('Planning report Lot 12 on SP304455'), 'Lot 12 SP304455'); assert.equal(readLot('Lots 1-3 RP12345'), 'Lots 1-3 RP12345'); assert.equal(readLot('Level 4 plan'), null)
+  assert.equal(guessAppType('MCU and ROL report'), 'CDM'); assert.equal(guessAppType('opw drawings'), 'OW'); assert.equal(guessAppType('letter to owner'), null)
+  // a guess only fills a blank
+  const kept = enrichDraft({ code: '1', client: 'A', address: '1 Bay St, Southport', council: 'Logan City Council', from: 'x' })
+  assert.equal(kept.council, 'Logan City Council'); assert.ok(!kept.guessed.includes('council'))
+  // dates: a job whose folder is dated in the wrong year sits between its numbered neighbours
+  assert.equal(codeYear('26454'), 2026); assert.equal(codeYear('2023-041'), 2023); assert.equal(codeYear('OLD-0001'), null)
+  const dates = settleDates([{ key: 'a', code: '21100', created: '2021-03-01T00:00:00Z' }, { key: 'b', code: '21200', created: '2025-11-17T00:00:00Z' }, { key: 'c', code: '21300', created: '2021-09-01T00:00:00Z' }], new Date('2026-12-01T00:00:00Z'))
+  assert.deepEqual([...dates.keys()], ['b']); assert.ok(dates.get('b') > '2021-03-01' && dates.get('b') < '2021-09-01', dates.get('b'))
+  // a job already in QPlan: nothing a person typed is replaced
+  const mine = refillPatch({ code: 'OLD-0009', name: 'My own name', client_type: 'company', client_company: 'Lantrak', address: '12 Linkfield Road', council: 'City of Moreton Bay', onedrive_folder_name: 'Lantrak_Linkfield 25122', created_at: '2025-03-14T00:00:00Z' }, { taken: new Set() })
+  assert.deepEqual(Object.keys(mine.patch).sort(), ['code', 'job_history'])
+  assert.equal(refillPatch({ code: 'OLD-0009', onedrive_folder_name: 'Lantrak_Linkfield 25122', created_at: '2025-03-14T00:00:00Z' }, { taken: new Set(['25122']) }).patch.code, undefined, 'a number already used is not handed out twice')
+  console.log('0 job numbers in both styles, HPC folder names, councils, lots, dates and the only-fill-blanks rule: ok')
+}
+
+// ---------- 1. Staff cannot delete a job or change Xero. Directors can.
+{
+  asStaff()
+  const { browser, page, errors } = await open('/')
+  await page.waitForSelector('[data-tour=dash-stats]'); await page.locator('[data-tour=nav-jobs]').click(); await page.waitForSelector('[data-tour=jobs-first]:visible')
+  assert.equal(await page.getByTestId('job-delete').count(), 0, 'staff see no delete button')
+  assert.ok(!(await bodyText(page)).includes('Push to Xero'), 'staff see no Push to Xero button')
+  // ...and going round the page gets nowhere: the database refuses
+  const before = db.jobs.length
+  const status = await page.evaluate(async () => {
+    const key = Object.keys(localStorage).find(k => k.endsWith('-auth-token')); const token = JSON.parse(localStorage.getItem(key)).access_token
+    const r = await fetch('https://sltaaiumviyzgdsdkkbe.supabase.co/rest/v1/jobs?id=eq.j1', { method: 'DELETE', headers: { apikey: 'x', Authorization: `Bearer ${token}` } }); return r.status
+  })
+  assert.ok(status < 500); assert.equal(db.jobs.length, before, 'a staff member\'s delete removes nothing'); assert.equal((authState.refusedDeletes || []).length, 1)
+  await page.locator('[data-tour=nav-xero]').click(); await page.waitForSelector('[data-tour=xero-main]')
+  const xero = await bodyText(page)
+  assert.ok(xero.includes('Connected to Xero') && !xero.includes('Disconnect') && !xero.includes('Push Invoice'), 'staff can look at Xero but not disconnect it or push an invoice')
+  const refused = await page.evaluate(async () => {
+    const key = Object.keys(localStorage).find(k => k.endsWith('-auth-token')); const token = JSON.parse(localStorage.getItem(key)).access_token
+    const call = (action) => fetch(`https://sltaaiumviyzgdsdkkbe.supabase.co/functions/v1/xero-auth?action=${action}`, { method: 'POST', headers: { apikey: 'x', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' }).then(r => r.status)
+    return [await call('disconnect'), await call('create_invoice'), await call('invoices')]
+  })
+  assert.deepEqual(refused, [403, 403, 200])
+  console.log('1 staff: no delete, no Push to Xero, no Disconnect, and the server refuses all three', errors); assert.deepEqual(errors, [])
+  await browser.close(); asDirector()
+
+  const d = await open('/')
+  await d.page.waitForSelector('[data-tour=dash-stats]'); await d.page.locator('[data-tour=nav-jobs]').click(); await d.page.waitForSelector('[data-tour=jobs-first]:visible')
+  assert.equal(await d.page.locator('[data-testid=job-delete]:visible').count(), db.jobs.filter(j => !j.import_batch_id).length, 'a director has a delete button on every job')
+  assert.ok((await bodyText(d.page)).includes('Push to Xero'))
+  await d.page.locator('[data-tour=nav-xero]').click(); await d.page.waitForSelector('[data-tour=xero-main]')
+  assert.ok((await bodyText(d.page)).includes('Disconnect') && (await bodyText(d.page)).includes('Push Invoice'))
+  console.log('1 director: delete, Push to Xero and Disconnect are all there', d.errors); assert.deepEqual(d.errors, [])
+  await d.browser.close()
+}
+
+// ---------- 2. Job numbers: the firm's own style, carrying on from where it is up to
+{
+  const fs = db.firm_settings.find(f => f.company_id === ME.company_id); const keepSetup = JSON.parse(JSON.stringify(fs.setup || {}))
+  const { browser, page, errors } = await open('/')
+  await page.waitForSelector('[data-tour=dash-stats]'); await page.locator('[data-tour=nav-firm]').click(); await page.waitForSelector('[data-testid=job-numbers-card]')
+  const top = Math.max(...db.jobs.map(j => (String(j.code).match(new RegExp(`^${year}-(\\d+)$`)) || [0, 0])[1]).map(Number))
+  const shown = () => page.getByTestId('next-job-number').innerText()
+  await page.waitForFunction((want) => document.querySelector('[data-testid=next-job-number]')?.innerText === want, `${year}-${String(top + 1).padStart(3, '0')}`)
+  await page.getByTestId('job-number-input').fill('45'); await page.getByTestId('job-number-save').click()
+  await page.waitForFunction((want) => document.querySelector('[data-testid=next-job-number]')?.innerText === want, `${year}-045`)
+  assert.deepEqual(db.firm_settings.find(f => f.company_id === ME.company_id).setup.job_numbers, { format: 'YYYY-NNN', year, next: 45 })
+  // HPC writes 26045, not 2026-045
+  await page.getByTestId('job-format-YYNNN').click()
+  await page.waitForFunction((want) => document.querySelector('[data-testid=next-job-number]')?.innerText === want, `${yy}045`)
+  assert.equal(await shown(), `${yy}045`)
+  assert.equal(db.firm_settings.find(f => f.company_id === ME.company_id).setup.job_numbers.format, 'YYNNN')
+  assert.equal(nextJobNumber(db.jobs.map(j => j.code), db.firm_settings.find(f => f.company_id === ME.company_id).setup, year), `${yy}045`, 'New Job hands out the same number')
+  console.log('2 job numbers: next number shown, carried on from 45, switched to the two-digit-year style', errors); assert.deepEqual(errors, [])
+  await browser.close(); fs.setup = keepSetup
+}
+
+// ---------- 3. A password from before the security upgrade has to be replaced, once, before anything else
+{
+  authState.mustChange = true
+  const keepPassword = authState.password
+  const { browser, page, errors } = await open('/', { tour: true })
+  await page.waitForSelector('[data-testid=change-password][data-forced=yes]')
+  const box = page.getByTestId('change-password')
+  assert.ok((await box.innerText()).includes('Please choose a new password')); assert.equal(await box.getByRole('button', { name: 'Cancel' }).count(), 0, 'it cannot be put off')
+  assert.equal(await box.getByRole('button', { name: 'Log out' }).count(), 1)
+  await page.waitForTimeout(1500); assert.equal(await page.getByTestId('tour').count(), 0, 'the tutorial waits until the password is done')
+  await page.keyboard.press('Escape'); assert.equal(await page.getByTestId('change-password').count(), 1)
+  await box.locator('#cp-current').fill('wrong'); await box.locator('#cp-new').fill('Brand-New-Pass-9'); await box.locator('#cp-again').fill('Brand-New-Pass-9')
+  await box.getByRole('button', { name: 'Save new password' }).click(); await page.waitForSelector('[data-testid=cp-error]')
+  await box.locator('#cp-current').fill(keepPassword); await box.getByRole('button', { name: 'Save new password' }).click()
+  await page.waitForFunction(() => !document.querySelector('[data-testid=change-password]'))
+  assert.deepEqual(authState.changed.slice(-1), ['Brand-New-Pass-9']); assert.equal(authState.mustChange, false)
+  await page.waitForSelector('[data-testid=tour]', { timeout: 8000 }) // now the tutorial
+  console.log('3 old password: must be replaced first, cannot be dismissed, then the tutorial starts', errors); assert.deepEqual(errors, [])
+  await browser.close()
+  // not asked again
+  const again = await open('/'); await again.page.waitForSelector('[data-tour=dash-stats]'); await again.page.waitForTimeout(600)
+  assert.equal(await again.page.getByTestId('change-password').count(), 0)
+  // and the ordinary Change password still has its Cancel
+  await again.page.getByTestId('open-change-password').click(); await again.page.waitForSelector('[data-testid=change-password][data-forced=no]')
+  assert.equal(await again.page.getByTestId('change-password').getByRole('button', { name: 'Cancel' }).count(), 1)
+  console.log('3 not asked a second time; Change password is unchanged', again.errors); assert.deepEqual(again.errors, [])
+  await again.browser.close(); authState.password = keepPassword
+}
+console.log('GO-LIVE TESTS PASSED')

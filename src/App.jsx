@@ -714,15 +714,30 @@ export default function App() {
   // First time this person uses QPlan: show the tutorial once the screen has settled
   // (the job list has to be in first: the tutorial opens a real job to explain its tabs).
   // Waits for the account's answer, so someone who did it on another device is not shown it again.
+  // Does this person have to choose a new password first? (Passwords from before the security
+  // upgrade.) 'unknown' until the server answers. If it cannot be asked, nobody is held up.
+  const [passwordCheck, setPasswordCheck] = useState({ userId: null, state: 'unknown' })
+  useEffect(() => {
+    if (!myId) return
+    let cancelled = false
+    callFunction('auth', 'password_status').then(
+      res => { if (!cancelled) setPasswordCheck({ userId: myId, state: res?.mustChange === true ? 'must' : 'ok' }) },
+      () => { if (!cancelled) setPasswordCheck({ userId: myId, state: 'ok' }) })
+    return () => { cancelled = true }
+  }, [myId])
+  const passwordState = passwordCheck.userId === myId ? passwordCheck.state : 'unknown'
+
   const tourKnown = !!myState
   const tourFinished = !!myId && tourDone(myState, myId, currentUser?.role)
   useEffect(() => {
     if (!currentUser?.id || !jobsLoaded || !tourKnown || tourFinished) return
+    // A new password comes before the tutorial
+    if (passwordState !== 'ok') return
     // Not on the way back from a Microsoft, Google, Calendly or Xero sign-in. That screen comes first.
     if (sessionStorage.getItem('oauth_callback') || sessionStorage.getItem('ms_notice')) return
     const t = setTimeout(() => setTourOpen(true), 700)
     return () => clearTimeout(t)
-  }, [currentUser?.id, currentUser?.role, jobsLoaded, tourKnown, tourFinished])
+  }, [currentUser?.id, currentUser?.role, jobsLoaded, tourKnown, tourFinished, passwordState])
 
   const companyId = currentUser?.company_id || null
   const reloadFirm = useCallback(async () => {
@@ -1204,7 +1219,12 @@ export default function App() {
           </div>
         </div>
       </div>
-      {showChangePassword && <Suspense fallback={null}><ChangePassword onClose={() => setShowChangePassword(false)} /></Suspense>}
+      {showChangePassword && passwordState !== 'must' && <Suspense fallback={null}><ChangePassword onClose={() => setShowChangePassword(false)} /></Suspense>}
+      {passwordState === 'must' && (
+        <Suspense fallback={null}>
+          <ChangePassword forced onLogout={handleLogout} onClose={(changed) => { if (changed) setPasswordCheck({ userId: myId, state: 'ok' }) }} />
+        </Suspense>
+      )}
       {tourOpen && (
         <Suspense fallback={null}><Tour currentUser={currentUser} isDirector={isDirector} activePage={activePage} hasJobs={jobs.length > 0}
           onNavigate={handleNavigate} onOpenJob={openJobForTour} setSidebarOpen={setSidebarOpen}

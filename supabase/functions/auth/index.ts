@@ -310,6 +310,19 @@ Deno.serve(async (req) => {
       return json({ success: true })
     }
 
+    // ---------------- does this person need a new password? (signed in) ----------------
+    // Passwords set before the 24 November 2026 security change were stored in a way that could
+    // be read with the public key. Those accounts are the ones still marked case-insensitive
+    // (or not yet moved across). Choosing a new password, or resetting it, clears the mark.
+    if (action === 'password_status') {
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim()
+      const { data: who } = token ? await db.auth.getUser(token) : { data: null as any }
+      const userId = who?.user?.id
+      if (!userId) return json({ error: 'Please sign in again.' }, 401)
+      const secrets = await getSecrets(userId)
+      return json({ success: true, mustChange: !!secrets && (secrets.password_ci === true || !!secrets.legacy_password_sha256) })
+    }
+
     // ---------------- change password (signed in) ----------------
     if (action === 'change_password') {
       const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim()

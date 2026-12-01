@@ -239,6 +239,9 @@ export default function Jobs({ onNavigate, onJobCountChange, currentUser }) {
 
   // Works whether or not App passes currentUser down
   const companyId = currentUser?.company_id || loadSession()?.company_id
+  // Deleting a job and sending an invoice to Xero are for directors. The database and the
+  // Xero function refuse anyone else, so hiding the buttons is only tidiness.
+  const isDirector = (currentUser?.role || loadSession()?.role) === 'director'
 
   useEffect(() => { fetchJobs() }, [])
   // The list keeps itself up to date (quietly: no "Loading" flash)
@@ -265,7 +268,7 @@ export default function Jobs({ onNavigate, onJobCountChange, currentUser }) {
     return () => { cancelled = true; clearTimeout(wait) }
   }, [search, statusFilter, archiveCount])
   const handleDelete = async () => {
-    if (!jobToDelete) return
+    if (!jobToDelete || !isDirector) return
     setDeleting(true)
     // Remove the job's uploaded files and document records first (no DB cascade for documents)
     const { data: docs } = await supabase.from('documents').select('id, file_path').eq('job_id', jobToDelete.id)
@@ -298,7 +301,9 @@ export default function Jobs({ onNavigate, onJobCountChange, currentUser }) {
   const uniquePlanners = [...new Set(jobs.map(j => j.planner).filter(Boolean))].sort()
   const overdueCount = jobs.filter(j => isOverdue(j)).length
 
-  const XeroButton = ({ job, compact }) => (
+  const XeroButton = ({ job, compact }) => !isDirector ? (
+    job.xero_invoice_id ? <span data-testid="job-invoiced" className="text-xs text-gray-500">Invoiced</span> : (compact ? <span className="text-xs text-gray-400">-</span> : null)
+  ) : (
     <button
       onClick={e => { e.stopPropagation(); setXeroJob(job) }}
       className={`flex items-center justify-center gap-1 rounded-lg font-medium transition-colors bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-100 ${compact ? 'px-2 py-1 text-xs' : 'px-2 py-1 text-xs w-full'}`}
@@ -412,10 +417,12 @@ export default function Jobs({ onNavigate, onJobCountChange, currentUser }) {
                 <div className="flex items-center gap-1.5">
                   <span title={appTypeFull(job.app_type)} className={`text-xs px-2 py-0.5 rounded-full font-medium ${appTypeBadge(job.app_type)}`}>{job.app_type}</span>
                   <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusBadge[job.status] || 'bg-gray-100 text-gray-600'}`}>{job.status}</span>
-                  <button
-                    onClick={e => { e.stopPropagation(); setJobToDelete(job) }}
-                    className="w-7 h-7 flex items-center justify-center rounded text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors"
-                  >✕</button>
+                  {isDirector && (
+                    <button data-testid="job-delete" aria-label={`Delete job ${job.code}`}
+                      onClick={e => { e.stopPropagation(); setJobToDelete(job) }}
+                      className="w-7 h-7 flex items-center justify-center rounded text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors"
+                    >✕</button>
+                  )}
                 </div>
               </div>
               <div className="text-sm font-medium text-gray-800 mb-0.5">{jobListName(job)}</div>
@@ -453,7 +460,7 @@ export default function Jobs({ onNavigate, onJobCountChange, currentUser }) {
           <div className="text-xs text-gray-500">Status</div>
           <div className="text-xs text-gray-500">Decision due</div>
           <div className="text-xs text-gray-500">Invoice</div>
-          <div className="text-xs text-gray-500">Delete</div>
+          <div className="text-xs text-gray-500">{isDirector ? 'Delete' : ''}</div>
         </div>
         {loading ? (
           <div className="px-4 py-8 text-center text-sm text-gray-500">Loading jobs...</div>
@@ -511,11 +518,13 @@ export default function Jobs({ onNavigate, onJobCountChange, currentUser }) {
                   <XeroButton job={job} compact />
                 </div>
                 <div className="flex items-center justify-center">
-                  <button
-                    onClick={e => { e.stopPropagation(); setJobToDelete(job) }}
-                    className="w-7 h-7 flex items-center justify-center rounded text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors text-base"
-                    title="Delete job"
-                  >✕</button>
+                  {isDirector && (
+                    <button data-testid="job-delete" aria-label={`Delete job ${job.code}`}
+                      onClick={e => { e.stopPropagation(); setJobToDelete(job) }}
+                      className="w-7 h-7 flex items-center justify-center rounded text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors text-base"
+                      title="Delete job"
+                    >✕</button>
+                  )}
                 </div>
               </div>
             )

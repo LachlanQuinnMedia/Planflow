@@ -141,6 +141,9 @@ export default function Xero({ currentUser }) {
   const [pushSuccess, setPushSuccess] = useState(null)
   const [contacts, setContacts] = useState([])
   const [activeTab, setActiveTab] = useState('invoices')
+  // Connecting Xero and sending it invoices is for directors. Staff can look, not change.
+  // The Xero function on the server refuses anyone else, whatever the page shows.
+  const isDirector = currentUser?.role === 'director'
 
   useEffect(() => {
     checkConnection()
@@ -197,6 +200,7 @@ export default function Xero({ currentUser }) {
   }
 
   const handleDisconnect = async () => {
+    if (!isDirector) return
     if (!window.confirm('Disconnect Xero? You can reconnect at any time.')) return
     await disconnectXero(currentUser.company_id)
     setConnected(false)
@@ -259,9 +263,13 @@ export default function Xero({ currentUser }) {
               </div>
             ))}
           </div>
-          <button onClick={handleConnect} className="w-full py-3 bg-blue-500 text-white rounded-xl font-medium hover:bg-blue-600 transition-colors">
-            Connect to Xero
-          </button>
+          {isDirector ? (
+            <button onClick={handleConnect} className="w-full py-3 bg-blue-500 text-white rounded-xl font-medium hover:bg-blue-600 transition-colors">
+              Connect to Xero
+            </button>
+          ) : (
+            <div data-testid="xero-staff-note" className="text-sm text-gray-600 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3">Xero is not connected yet. A director connects it for the firm.</div>
+          )}
         </div>
       </div>
     )
@@ -284,12 +292,12 @@ export default function Xero({ currentUser }) {
         </div>
         <div className="flex gap-2 ml-auto">
           <button onClick={fetchInvoices} className="px-3 py-1.5 text-xs border border-gray-200 rounded-lg hover:bg-gray-50">Sync</button>
-          <button onClick={handleDisconnect} className="px-3 py-1.5 text-xs text-red-500 border border-red-100 rounded-lg hover:bg-red-50">Disconnect</button>
+          {isDirector && <button onClick={handleDisconnect} className="px-3 py-1.5 text-xs text-red-500 border border-red-100 rounded-lg hover:bg-red-50">Disconnect</button>}
         </div>
       </div>
 
       <div className="flex gap-1 border-b border-gray-200 mb-4">
-        {[{ id: 'invoices', label: 'Invoices' }, { id: 'push', label: 'Push Invoice' }, { id: 'contacts', label: 'Contacts' }].map(tab => (
+        {[{ id: 'invoices', label: 'Invoices' }, ...(isDirector ? [{ id: 'push', label: 'Push Invoice' }] : []), { id: 'contacts', label: 'Contacts' }].map(tab => (
           <button key={tab.id} onClick={() => setActiveTab(tab.id)}
             className={`px-4 py-2 text-xs border-b-2 transition-colors ${activeTab === tab.id ? 'border-emerald-500 text-emerald-600 font-medium' : 'border-transparent text-gray-600 hover:text-gray-700'}`}>
             {tab.label}
@@ -333,7 +341,7 @@ export default function Xero({ currentUser }) {
         </div>
       )}
 
-      {activeTab === 'push' && (
+      {activeTab === 'push' && isDirector && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="bg-white rounded-xl border border-gray-200 p-4">
             <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Select job to invoice</div>
